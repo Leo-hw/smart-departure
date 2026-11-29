@@ -73,6 +73,7 @@ weather-outfit-bot 쪽 같은 번호 단계와 짝이다. 1단계는 weather-out
 - `window`: 집 나서는 시각 ~ 마지막 일정 끝 + 귀가 이동 시간. 출근을 켜면 출근 출발·퇴근 시각까지 포함한다.
 - 일정 `end`가 캘린더에 없으면 시작 + 60분.
 - `occasion`은 `prep_profiles` 이름(`formal`/`semi_formal`/`casual`/`travel`)을 그대로 쓴다.
+- **지역 규칙 (회장 결정 11/29):** 일정 `location`에 지역을 알아볼 수 있으면 그 지역 날씨를 쓴다. 비었거나 알아볼 수 없으면 `home_city`(기본 `Seoul,KR`) 날씨를 쓴다. 휴대폰 현재 위치는 쓰지 않는다.
 
 요청 `trip`:
 ```json
