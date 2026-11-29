@@ -21,6 +21,10 @@ schedule:
   snapshot_ttl_minutes: 0
   dedup_ttl_minutes: 60
 
+daily_brief:
+  morning_time: "08:00"
+  home_city: "Seoul,KR"
+
 prep_profiles:
   formal:
     keywords: ["면접", "인터뷰", "결혼식", "웨딩", "장례", "발표", "프레젠테이션", "비즈니스 미팅"]

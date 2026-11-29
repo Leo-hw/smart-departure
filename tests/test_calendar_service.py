@@ -149,6 +149,26 @@ class CalendarServiceTests(unittest.TestCase):
             )
         )
 
+    def test_get_day_events_includes_earlier_and_unlocated_timed_events(self):
+        service = _FakeService({"calendar-a": {"items": [
+            {"id": "past", "summary": "Fixture A", "location": "Fixture place",
+             "start": {"dateTime": "2026-04-15T00:30:00Z"},
+             "end": {"dateTime": "2026-04-15T02:00:00Z"}},
+            {"id": "unlocated", "summary": "Fixture B",
+             "start": {"dateTime": "2026-04-15T03:00:00Z"}},
+            {"id": "tomorrow", "summary": "Fixture C",
+             "start": {"dateTime": "2026-04-15T15:00:00Z"}},
+            {"id": "all-day", "summary": "Fixture D", "start": {"date": "2026-04-15"}},
+        ]}})
+        with self._calendar_context("calendar-a", service):
+            events = calendar_service.get_day_events(datetime(2026, 4, 15).date())
+        self.assertEqual([event.event_id for event in events], ["past", "unlocated"])
+        self.assertEqual(events[0].end_time, datetime(2026, 4, 15, 11, tzinfo=ZoneInfo("Asia/Seoul")))
+        self.assertEqual(events[1].end_time, events[1].start_time.replace(hour=13))
+        self.assertEqual(events[1].location, "")
+        self.assertEqual(service.events().calls[0]["timeMin"], "2026-04-15T00:00:00+09:00")
+        self.assertEqual(service.events().calls[0]["timeMax"], "2026-04-16T00:00:00+09:00")
+
     def test_calendar_request_retries_transient_failures_then_succeeds(self):
         class RetryRequest:
             def __init__(self):

@@ -1,0 +1,187 @@
+"""Day-brief request planning and isolated outfit CLI invocation."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import time as clock
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from typing import Any, Iterable
+from zoneinfo import ZoneInfo
+
+from core.calendar_service import CalendarEvent
+from core.scheduler import SchedulePlan, ScheduledAlert
+
+KST = ZoneInfo("Asia/Seoul")
+DEFAULT_TIMEOUT_SECONDS = 90
+
+
+def outfit_enabled() -> bool:
+    return bool(os.environ.get("OUTFIT_BRIEF_CMD", "").strip())
+
+
+def day_request(
+    day: date,
+    events: Iterable[CalendarEvent],
+    plans: Iterable[SchedulePlan],
+    settings: dict[str, Any],
+) -> dict[str, Any]:
+    ordered = sorted(events, key=lambda event: event.start_time)
+    by_id = {plan.event_id: plan for plan in plans}
+    day_start = datetime.combine(day, time.min, tzinfo=KST)
+    if ordered:
+        first = ordered[0]
+        last = max(ordered, key=lambda event: event.end_time or event.start_time + timedelta(hours=1))
+        first_plan = by_id.get(first.event_id)
+        last_plan = by_id.get(last.event_id)
+        window_start = first_plan.departure_time if first_plan else first.start_time
+        window_end = (last.end_time or last.start_time + timedelta(hours=1)) + timedelta(
+            minutes=last_plan.travel_minutes if last_plan else 0
+        )
+        if window_end <= window_start:
+            window_end = window_start + timedelta(hours=1)
+    else:
+        window_start, window_end = day_start, day_start + timedelta(days=1)
+    return {
+        "version": 1,
+        "kind": "day",
+        "date": day.isoformat(),
+        "window": {"start": window_start.isoformat(), "end": window_end.isoformat()},
+        "home_city": str(settings.get("daily_brief", {}).get("home_city", "Seoul,KR")),
+        "segments": [
+            {
+                "start": event.start_time.isoformat(),
+                "end": (event.end_time or event.start_time + timedelta(hours=1)).isoformat(),
+                "title": event.summary,
+                "location": event.location,
+                "occasion": by_id[event.event_id].occasion if event.event_id in by_id else "casual",
+            }
+            for event in ordered
+        ],
+    }
+
+
+def morning_is_due(now: datetime, settings: dict[str, Any]) -> bool:
+    raw_time = str(settings.get("daily_brief", {}).get("morning_time", "08:00"))
+    hour, minute = map(int, raw_time.split(":"))
+    start = datetime.combine(now.date(), time(hour, minute), tzinfo=KST)
+    return start <= now < start + timedelta(minutes=45)
+
+
+def brief_target(alert: ScheduledAlert, first_event_id: str) -> bool:
+    if alert.alert_type != "prep" or alert.event_id != first_event_id:
+        return False
+    stages = alert.plan.stages
+    clothing = next((stage for stage in stages if "옷 입기" in stage.label), None)
+    target = clothing or (stages[0] if stages else None)
+    if target is None:
+        return alert.stage_id == "준비 시작" or alert.stage_label == "준비 시작"
+    return alert.stage_id == target.stage_id
+
+
+def prepare_alert_extras(
+    alerts: Iterable[ScheduledAlert],
+    events: Iterable[CalendarEvent],
+    plans: Iterable[SchedulePlan],
+    settings: dict[str, Any],
+    day: date,
+) -> tuple[dict[str, str], list[str]]:
+    """Attach a full brief once, and a compact line to later prep stages."""
+    pending = [alert for alert in alerts if alert.alert_type == "prep"]
+    if not pending:
+        return {}, []
+    ordered_events = sorted(events, key=lambda event: event.start_time)
+    all_plans = list(plans)
+    if not ordered_events:
+        return {}, []
+    first_outing = next((event for event in ordered_events if event.location), ordered_events[0])
+    first_id = first_outing.event_id
+    by_id = {event.event_id: event for event in ordered_events}
+    extras: dict[str, str] = {}
+    failures: list[str] = []
+    deadline = clock.monotonic() + DEFAULT_TIMEOUT_SECONDS
+    for alert in pending:
+        if alert.event_id == first_id:
+            if not brief_target(alert, first_id):
+                continue
+            request = day_request(day, ordered_events, all_plans, settings)
+            full_brief = True
+        else:
+            event = by_id.get(alert.event_id) or CalendarEvent(
+                summary=alert.plan.summary,
+                location=alert.plan.location,
+                start_time=alert.plan.event_start,
+                event_id=alert.event_id,
+                end_time=alert.plan.event_end,
+            )
+            request = day_request(day, [event], [alert.plan], settings)
+            full_brief = False
+        remaining = deadline - clock.monotonic()
+        if remaining <= 0:
+            failures.append("budget_exhausted")
+            continue
+        text, summary, reason = call_day_brief(request, timeout_seconds=remaining)
+        if reason:
+            failures.append(reason)
+        elif text:
+            extras[alert.dedup_key] = text if full_brief else segment_weather_line(text, summary)
+    return extras, failures
+
+
+def call_day_brief(
+    request: dict[str, Any], timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """Return (text, summary, safe failure reason); never log subprocess output."""
+    raw_command = os.environ.get("OUTFIT_BRIEF_CMD", "").strip()
+    if not raw_command:
+        return None, None, "disabled"
+    try:
+        command = shlex.split(raw_command)
+        if not command:
+            return None, None, "invalid_command"
+        cwd = os.environ.get("OUTFIT_BRIEF_CWD") or _inferred_cwd(command[0])
+        result = subprocess.run(
+            command,
+            input=json.dumps(request, ensure_ascii=False),
+            text=True,
+            capture_output=True,
+            timeout=timeout_seconds,
+            check=False,
+            cwd=cwd,
+        )
+        if result.returncode != 0:
+            return None, None, "exit_nonzero"
+        response = json.loads(result.stdout)
+        if not isinstance(response, dict) or response.get("version") != 1:
+            return None, None, "invalid_response"
+        if response.get("ok") is not True:
+            return None, None, "not_ok"
+        body = response.get("text")
+        if not isinstance(body, str) or not body.strip() or len(body) > 1500:
+            return None, None, "invalid_text"
+        summary = response.get("summary")
+        return body.strip(), summary if isinstance(summary, dict) else None, None
+    except subprocess.TimeoutExpired:
+        return None, None, "timeout"
+    except (OSError, ValueError) as exc:
+        return None, None, "invalid_json" if isinstance(exc, json.JSONDecodeError) else "command_error"
+
+
+def segment_weather_line(text: str, summary: dict[str, Any] | None) -> str:
+    """Use the compact response summary when possible, otherwise one text line."""
+    if summary:
+        low, high = summary.get("feels_min"), summary.get("feels_max")
+        if isinstance(low, (int, float)) and isinstance(high, (int, float)):
+            return f"🌤️ 이 일정 시간대 체감 {low:g}~{high:g}°C"
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    return first_line[:180]
+
+
+def _inferred_cwd(executable: str) -> str | None:
+    path = Path(executable)
+    if path.parent.name == "bin" and path.parent.parent.name == ".venv":
+        return str(path.parent.parent.parent)
+    return None
