@@ -38,9 +38,18 @@ class NotificationDelivery:
     dedup_key: str | None = None
 
 
+@dataclass(frozen=True)
+class PlainTextAlert:
+    event_id: str
+    dedup_key: str
+    event_start: datetime
+    text: str
+
+
 def send_notifications(
-    decisions: Iterable[ScheduledAlert | DepartureDecision],
+    decisions: Iterable[ScheduledAlert | DepartureDecision | PlainTextAlert],
     settings: dict[str, Any] | None = None,
+    extras: dict[str, str] | None = None,
 ) -> list[NotificationDelivery]:
     """Send alerts to all enabled channels and collect delivery results."""
     runtime_settings = settings or load_settings()
@@ -50,11 +59,18 @@ def send_notifications(
 
     deliveries: list[NotificationDelivery] = []
     for decision in decisions:
-        message = (
-            format_scheduled_alert_message(decision)
-            if isinstance(decision, ScheduledAlert)
-            else format_departure_message(decision)
-        )
+        if isinstance(decision, PlainTextAlert):
+            message = decision.text
+        elif isinstance(decision, ScheduledAlert):
+            message = format_scheduled_alert_message(decision)
+        else:
+            message = format_departure_message(decision)
+        extra = (extras or {}).get(_extract_dedup_key(decision))
+        if extra:
+            if "discord" in enabled_channels:
+                extra = extra[:max(0, 2000 - len(message) - 2)]
+        if extra:
+            message += "\n\n" + extra
         for channel in enabled_channels:
             deliveries.append(_send_channel(channel, decision, message, runtime_settings))
     return deliveries
@@ -226,7 +242,7 @@ def _format_late_marker(alert: ScheduledAlert) -> str | None:
 
 def _send_channel(
     channel: str,
-    decision: ScheduledAlert | DepartureDecision,
+    decision: ScheduledAlert | DepartureDecision | PlainTextAlert,
     message: str,
     settings: dict[str, Any],
 ) -> NotificationDelivery:
@@ -243,7 +259,7 @@ def _send_channel(
 
 
 def _send_discord(
-    decision: ScheduledAlert | DepartureDecision,
+    decision: ScheduledAlert | DepartureDecision | PlainTextAlert,
     message: str,
     settings: dict[str, Any],
 ) -> NotificationDelivery:
@@ -263,7 +279,7 @@ def _send_discord(
 
 
 def _send_telegram(
-    decision: ScheduledAlert | DepartureDecision,
+    decision: ScheduledAlert | DepartureDecision | PlainTextAlert,
     message: str,
     settings: dict[str, Any],
 ) -> NotificationDelivery:
@@ -378,13 +394,17 @@ def send_telegram_alert(decision: DepartureDecision) -> NotificationDelivery:
     return _send_telegram(decision, format_departure_message(decision), load_settings())
 
 
-def _extract_event_id(decision: ScheduledAlert | DepartureDecision) -> str:
+def _extract_event_id(decision: ScheduledAlert | DepartureDecision | PlainTextAlert) -> str:
+    if isinstance(decision, PlainTextAlert):
+        return decision.event_id
     if isinstance(decision, ScheduledAlert):
         return decision.plan.event_id
     return decision.event.event_id
 
 
-def _extract_dedup_key(decision: ScheduledAlert | DepartureDecision) -> str:
+def _extract_dedup_key(decision: ScheduledAlert | DepartureDecision | PlainTextAlert) -> str:
+    if isinstance(decision, PlainTextAlert):
+        return decision.dedup_key
     if isinstance(decision, ScheduledAlert):
         return decision.dedup_key
     return decision.event.event_id

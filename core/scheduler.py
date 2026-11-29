@@ -47,6 +47,7 @@ class SchedulePlan:
     trusted_travel_minutes: int | None = None
     route_guide: RouteGuide | None = None
     current_travel_minutes: int | None = None
+    event_end: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,7 @@ def build_daily_plans(
                     if decision.travel_source == "api" and not decision.is_estimated
                     else None
                 ),
+                event_end=decision.event.end_time,
             )
         )
 
@@ -379,6 +381,7 @@ def _serialize_plan(plan: SchedulePlan) -> dict[str, Any]:
     # Route instructions are transient Google Maps content, not snapshot data.
     payload.pop("route_guide")
     payload["event_start"] = plan.event_start.isoformat()
+    payload["event_end"] = plan.event_end.isoformat() if plan.event_end else None
     payload["departure_time"] = plan.departure_time.isoformat()
     payload.pop("prep_alert_time")
     payload["stages"] = [
@@ -427,6 +430,10 @@ def _deserialize_plans(raw_plans: Iterable[dict[str, Any]]) -> list[SchedulePlan
                 current_travel_minutes=(
                     int(raw_plan["current_travel_minutes"])
                     if raw_plan.get("current_travel_minutes") is not None else None
+                ),
+                event_end=(
+                    _parse_datetime(str(raw_plan["event_end"]))
+                    if raw_plan.get("event_end") else None
                 ),
             )
         )

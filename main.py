@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from core.calendar_service import get_day_events
+from core.daily_brief import (
+    call_day_brief,
+    day_request,
+    morning_is_due,
+    outfit_enabled,
+    prepare_alert_extras,
+)
 from core.dedup import (
     filter_pending_decisions,
     mark_skipped_deliveries,
     mark_successful_deliveries,
 )
-from core.notifier import send_failure_notification, send_notifications
+from core.notifier import PlainTextAlert, send_failure_notification, send_notifications
 from core.privacy import safe_exception_label, short_id
 from core.scheduler import (
     get_alert_candidates,
@@ -31,6 +41,7 @@ def ensure_runtime_dir() -> None:
 
 def main() -> int:
     settings = None
+    outfit_skips: list[str] = []
     try:
         load_dotenv_file()
         settings = load_settings()
@@ -45,10 +56,57 @@ def main() -> int:
         pending_alerts, sealed_alerts = select_latest_prep_alerts(pending_candidates)
         if sealed_alerts:
             mark_skipped_deliveries(sealed_alerts, settings=settings)
-        deliveries = send_notifications(pending_alerts, settings=settings)
+        extras: dict[str, str] = {}
+        morning_alerts: list[PlainTextAlert] = []
+        if outfit_enabled():
+            now = datetime.now(ZoneInfo("Asia/Seoul"))
+            prep_pending = any(alert.alert_type == "prep" for alert in pending_alerts)
+            if prep_pending or morning_is_due(now, settings):
+                try:
+                    day_events = get_day_events(now.date())
+                except Exception:
+                    outfit_skips.append("calendar_error")
+                    day_events = None
+                if day_events is not None:
+                    if prep_pending:
+                        try:
+                            extras, reasons = prepare_alert_extras(
+                                pending_alerts, day_events, plans, settings, now.date()
+                            )
+                            outfit_skips.extend(reasons)
+                        except Exception:
+                            outfit_skips.append("request_error")
+                    if not day_events and not plans and morning_is_due(now, settings):
+                        day_key = f"brief:day:{now.date().isoformat()}"
+                        candidate = PlainTextAlert(
+                            event_id=day_key,
+                            dedup_key=day_key,
+                            event_start=datetime.combine(
+                                now.date() + timedelta(days=1), time.min, tzinfo=now.tzinfo
+                            ),
+                            text="",
+                        )
+                        pending_briefs, _ = filter_pending_decisions([candidate], settings=settings)
+                        if pending_briefs:
+                            text, _, reason = call_day_brief(
+                                day_request(now.date(), [], [], settings)
+                            )
+                            if reason:
+                                outfit_skips.append(reason)
+                            elif text:
+                                morning_alerts.append(PlainTextAlert(
+                                    event_id=day_key,
+                                    dedup_key=day_key,
+                                    event_start=candidate.event_start,
+                                    text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
+                                ))
+        deliveries = send_notifications(
+            [*pending_alerts, *morning_alerts], settings=settings, extras=extras
+        )
         successful_keys = {item.dedup_key for item in deliveries if item.success}
         successful_alerts = [
-            alert for alert in pending_alerts if alert.dedup_key in successful_keys
+            alert for alert in [*pending_alerts, *morning_alerts]
+            if alert.dedup_key in successful_keys
         ]
         if successful_alerts:
             mark_successful_deliveries(successful_alerts, settings=settings)
@@ -103,6 +161,8 @@ def main() -> int:
     print(f"Dedup skipped events: {len(dedup_skipped_alerts)}")
     print(f"Sealed prep alerts: {len(sealed_alerts)}")
     print(f"Notifications attempted: {len(deliveries)}")
+    for reason in outfit_skips:
+        print(f"[smart-departure] outfit=skipped reason={reason}")
     failed_deliveries = [item for item in deliveries if not item.success]
     if failed_deliveries:
         for delivery in failed_deliveries:

@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -46,6 +46,7 @@ class CalendarEvent:
     event_id: str
     transport_override: str | None = None
     occasion_override: str | None = None
+    end_time: datetime | None = None
 
 
 def get_upcoming_events(lookahead_hours: int | None = None) -> list[CalendarEvent]:
@@ -56,10 +57,22 @@ def get_upcoming_events(lookahead_hours: int | None = None) -> list[CalendarEven
         if lookahead_hours is not None
         else int(settings.get("schedule", {}).get("lookahead_hours", 0))
     )
-    calendar_ids = _parse_calendar_ids(os.environ.get("GOOGLE_CALENDAR_IDS"))
-    service = _build_calendar_service()
     now_kst = _current_time_kst()
     window_end = now_kst + timedelta(hours=effective_lookahead_hours)
+    return _get_events_between(now_kst, window_end)
+
+
+def get_day_events(day: date) -> list[CalendarEvent]:
+    """Read timed events for a whole local day, including earlier/unlocated ones."""
+    start = datetime.combine(day, time.min, tzinfo=KST)
+    return _get_events_between(start, start + timedelta(days=1), include_unlocated=True)
+
+
+def _get_events_between(
+    window_start: datetime, window_end: datetime, include_unlocated: bool = False
+) -> list[CalendarEvent]:
+    calendar_ids = _parse_calendar_ids(os.environ.get("GOOGLE_CALENDAR_IDS"))
+    service = _build_calendar_service()
 
     seen_event_ids: set[str] = set()
     events: list[CalendarEvent] = []
@@ -71,7 +84,7 @@ def get_upcoming_events(lookahead_hours: int | None = None) -> list[CalendarEven
                 service.events()
                 .list(
                     calendarId=calendar_id,
-                    timeMin=now_kst.isoformat(),
+                    timeMin=window_start.isoformat(),
                     timeMax=window_end.isoformat(),
                     singleEvents=True,
                     orderBy="startTime",
@@ -92,10 +105,10 @@ def get_upcoming_events(lookahead_hours: int | None = None) -> list[CalendarEven
         accessible_calendars += 1
 
         for item in response.get("items", []):
-            event = _normalize_event(item)
+            event = _normalize_event(item, include_unlocated=include_unlocated)
             if event is None:
                 continue
-            if event.start_time < now_kst or event.start_time > window_end:
+            if event.start_time < window_start or event.start_time >= window_end:
                 continue
             if event.event_id in seen_event_ids:
                 continue
@@ -178,9 +191,9 @@ def _current_time_kst() -> datetime:
     return datetime.now(tz=KST)
 
 
-def _normalize_event(item: dict[str, Any]) -> CalendarEvent | None:
+def _normalize_event(item: dict[str, Any], include_unlocated: bool = False) -> CalendarEvent | None:
     location = str(item.get("location", "")).strip()
-    if not location:
+    if not location and not include_unlocated:
         return None
 
     start = item.get("start") or {}
@@ -202,7 +215,13 @@ def _normalize_event(item: dict[str, Any]) -> CalendarEvent | None:
         event_id=event_id,
         transport_override=transport_override,
         occasion_override=occasion_override,
+        end_time=_parse_event_end_time(item.get("end") or {}, start_time),
     )
+
+
+def _parse_event_end_time(end: dict[str, Any], start_time: datetime) -> datetime:
+    parsed = _parse_event_start_time(end)
+    return parsed if parsed is not None and parsed > start_time else start_time + timedelta(hours=1)
 
 
 def _parse_event_start_time(start: dict[str, Any]) -> datetime | None:

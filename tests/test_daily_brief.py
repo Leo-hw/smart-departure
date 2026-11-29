@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import io
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import main as entrypoint
+from core.calendar_service import CalendarEvent
+from core.daily_brief import call_day_brief, day_request, prepare_alert_extras
+from core.notifier import NotificationDelivery, format_scheduled_alert_message, send_notifications
+from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
+
+KST = ZoneInfo("Asia/Seoul")
+FAKE_CLI = Path(__file__).parent / "fixtures" / "fake_outfit_brief.py"
+COMMAND = f"{sys.executable} {FAKE_CLI}"
+NOW = datetime(2026, 11, 30, 8, 0, tzinfo=KST)
+
+
+def make_plan(event: CalendarEvent, travel: int, label: str = "옷 입기") -> SchedulePlan:
+    departure = event.start_time - timedelta(minutes=travel + 10)
+    return SchedulePlan(
+        event_id=event.event_id, summary=event.summary, location=event.location,
+        event_start=event.start_time, travel_minutes=travel, is_estimated=False,
+        departure_time=departure, prep_alert_time=None, transport_mode="transit",
+        provider="google", buffer_minutes=10, occasion="casual",
+        stages=(PrepStage(label, departure - timedelta(minutes=60)),),
+        event_end=event.end_time,
+    )
+
+
+class DailyBriefTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = {
+            "user": {"default_transport": "transit"},
+            "daily_brief": {"morning_time": "08:00", "home_city": "Seoul,KR"},
+            "notification": {"enabled_channels": ["discord"]},
+            "schedule": {"alert_window_minutes": 15},
+        }
+
+    def test_two_events_window_and_missing_end(self):
+        first = CalendarEvent("첫 일정", "가상 장소 A", NOW.replace(hour=16), "a",
+                              end_time=NOW.replace(hour=17))
+        second = CalendarEvent("다음 일정", "가상 장소 B", NOW.replace(hour=19), "b")
+        plans = [make_plan(first, 20), make_plan(second, 30)]
+        request = day_request(NOW.date(), [first, second], plans, self.settings)
+        self.assertEqual(request["window"]["start"], plans[0].departure_time.isoformat())
+        self.assertEqual(request["window"]["end"], (second.start_time + timedelta(minutes=90)).isoformat())
+        self.assertEqual(request["segments"][1]["end"], (second.start_time + timedelta(hours=1)).isoformat())
+        self.assertEqual(request["segments"][0]["occasion"], "casual")
+
+    def test_fake_cli_failure_modes_preserve_original_prep(self):
+        event = CalendarEvent("가상 일정", "가상 장소", NOW.replace(hour=12), "a")
+        plan = make_plan(event, 20)
+        stage = plan.stages[0]
+        alert = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
+                               stage_label=stage.label)
+        original = format_scheduled_alert_message(alert)
+        with patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": COMMAND}):
+            for mode, expected in (("exit", "exit_nonzero"), ("not_ok", "not_ok"),
+                                   ("broken", "invalid_json"), ("sleep", "timeout")):
+                with self.subTest(mode=mode), patch.dict(os.environ, {"FAKE_BRIEF_MODE": mode}), patch(
+                    "core.daily_brief.DEFAULT_TIMEOUT_SECONDS", 0.01 if mode == "sleep" else 90
+                ):
+                    extras, failures = prepare_alert_extras(
+                        [alert], [event], [plan], self.settings, NOW.date()
+                    )
+                    self.assertEqual(extras, {})
+                    self.assertEqual(failures, [expected])
+                    self.assertEqual(format_scheduled_alert_message(alert), original)
+                    seen: list[str] = []
+                    with patch("core.notifier._send_channel", side_effect=lambda channel, decision, message, settings: (
+                        seen.append(message) or NotificationDelivery(channel, decision.event_id, True)
+                    )):
+                        send_notifications([alert], self.settings, extras=extras)
+                    self.assertEqual(seen, [original])
+
+    def test_first_clothing_stage_gets_full_brief_later_stage_gets_one_line(self):
+        first = CalendarEvent("첫 일정", "가상 장소 A", NOW.replace(hour=16), "a")
+        later = CalendarEvent("뒤 일정", "가상 장소 B", NOW.replace(hour=19), "b")
+        first_plan = make_plan(first, 20)
+        earlier = PrepStage("샤워", first_plan.stages[0].alert_time - timedelta(minutes=30))
+        first_plan = SchedulePlan(**{
+            **vars(first_plan), "stages": (earlier, first_plan.stages[0]),
+        })
+        later_plan = make_plan(later, 30, label="준비 시작")
+        alerts = [
+            ScheduledAlert("prep", earlier.alert_time, first_plan,
+                           stage_id=earlier.stage_id, stage_label=earlier.label),
+            ScheduledAlert("prep", first_plan.stages[1].alert_time, first_plan,
+                           stage_id="옷 입기", stage_label="옷 입기"),
+            ScheduledAlert("prep", later_plan.stages[0].alert_time, later_plan,
+                           stage_id="준비 시작", stage_label="준비 시작"),
+        ]
+        with patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": COMMAND, "FAKE_BRIEF_MODE": "ok"}):
+            extras, failures = prepare_alert_extras(
+                alerts, [first, later], [first_plan, later_plan], self.settings, NOW.date()
+            )
+        self.assertEqual(failures, [])
+        self.assertNotIn(alerts[0].dedup_key, extras)
+        self.assertIn("가짜 날씨", extras[alerts[1].dedup_key])
+        self.assertEqual(extras[alerts[2].dedup_key], "🌤️ 이 일정 시간대 체감 9~15°C")
+
+    def test_disabled_command_does_not_invoke_cli(self):
+        with patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": ""}), patch(
+            "core.daily_brief.subprocess.run"
+        ) as run:
+            text, summary, reason = call_day_brief(day_request(NOW.date(), [], [], self.settings))
+        self.assertEqual((text, summary, reason), (None, None, "disabled"))
+        run.assert_not_called()
+
+    def test_disabled_command_skips_extra_calendar_query_in_main(self):
+        with patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": ""}), patch.object(
+            entrypoint, "load_dotenv_file"
+        ), patch.object(entrypoint, "load_settings", return_value=self.settings), patch.object(
+            entrypoint, "validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "fake"}
+        ), patch.object(entrypoint, "ensure_runtime_dir"), patch.object(
+            entrypoint, "load_or_build_daily_schedule", return_value=[]
+        ), patch.object(entrypoint, "get_alert_candidates", return_value=[]), patch.object(
+            entrypoint, "get_day_events"
+        ) as day_events, patch.object(entrypoint, "send_notifications", return_value=[]), redirect_stdout(
+            io.StringIO()
+        ):
+            self.assertEqual(entrypoint.main(), 0)
+        day_events.assert_not_called()
+
+    def test_morning_brief_sends_once_and_new_event_can_get_outfit(self):
+        event = CalendarEvent("가상 일정", "가상 장소", NOW.replace(hour=12), "new-event")
+        plan = make_plan(event, 20)
+        stage = plan.stages[0]
+        alert = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
+                               stage_label=stage.label)
+        sent_messages: list[str] = []
+
+        def fake_send(channel, decision, message, settings):
+            sent_messages.append(message)
+            return NotificationDelivery(channel, decision.event_id, True,
+                                        dedup_key=decision.dedup_key)
+
+        with tempfile.TemporaryDirectory() as tempdir, patch.dict(os.environ, {
+            "OUTFIT_BRIEF_CMD": COMMAND, "FAKE_BRIEF_MODE": "ok",
+        }), patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"), patch.object(
+            entrypoint, "load_dotenv_file"
+        ), patch.object(entrypoint, "load_settings", return_value=self.settings), patch.object(
+            entrypoint, "validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "fake"}
+        ), patch.object(entrypoint, "ensure_runtime_dir"), patch.object(
+            entrypoint, "datetime", wraps=datetime
+        ) as fake_datetime, patch("core.notifier._send_channel", side_effect=fake_send), patch.object(
+            entrypoint, "get_day_events", side_effect=[[], [], [event]]
+        ), patch.object(entrypoint, "load_or_build_daily_schedule", side_effect=[[], [], [plan]]), patch.object(
+            entrypoint, "get_alert_candidates", side_effect=[[], [], [alert]]
+        ):
+            fake_datetime.now.side_effect = [NOW, NOW + timedelta(minutes=5), NOW + timedelta(minutes=10)]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(entrypoint.main(), 0)
+                self.assertEqual(entrypoint.main(), 0)
+                self.assertEqual(entrypoint.main(), 0)
+
+        self.assertEqual(len(sent_messages), 2)
+        self.assertIn("오늘의 날씨", sent_messages[0])
+        self.assertIn("가짜 날씨", sent_messages[1])
+        self.assertIn("가상 일정", sent_messages[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
