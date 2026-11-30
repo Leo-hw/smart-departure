@@ -94,7 +94,7 @@
 | T-030 | 아침·짐 브리프의 잘못된 시각 설정 처리 | Codex | DEV_DONE | T-025 |
 | T-031 | dedup 저장 상태 회귀 검사 | Codex | DEV_DONE | - |
 | T-032 | 알림 채널 설정 오류를 명확히 처리 | Codex | DEV_DONE | - |
-| T-033 | 운영 문서의 오래된 배포 설명 정정 | Codex | READY | - |
+| T-033 | 운영 문서의 오래된 배포 설명 정정 | Codex | DEV_DONE | - |
 <!-- QUEUE:END -->
 
 ---
