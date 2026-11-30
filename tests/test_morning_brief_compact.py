@@ -152,6 +152,9 @@ class MorningBriefCompactTests(unittest.TestCase):
                 patch.object(entrypoint, "get_day_events", return_value=[event]),
                 patch.object(entrypoint, "load_or_build_daily_schedule", return_value=[plan]),
                 patch.object(entrypoint, "get_alert_candidates", return_value=[alert]),
+                # 출근일 08:00 아침 브리프(T-024-1)가 같은 실행에 함께 나가는 경우는 T-024-3에서 그대로 두기로 했다.
+                # 이 시험은 준비 알림 문구만 보므로 아침 브리프 발송은 끈다.
+                patch.object(entrypoint, "morning_brief_wanted", return_value=False),
                 patch.object(entrypoint, "send_failure_notification"),
                 patch("core.notifier._send_channel", side_effect=fake_send) as send,
                 redirect_stdout(stdout),

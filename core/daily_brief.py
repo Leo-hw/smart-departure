@@ -109,6 +109,18 @@ def day_request(
     }
 
 
+def morning_brief_wanted(
+    day: date,
+    day_events: list[CalendarEvent],
+    plans: list[SchedulePlan],
+    settings: dict[str, Any],
+) -> bool:
+    """출근일이면 항상, 그 외에는 일정과 계획이 모두 없을 때만 보낸다."""
+    if commute_window(day, settings) is not None:
+        return True
+    return not day_events and not plans
+
+
 def morning_is_due(now: datetime, settings: dict[str, Any]) -> bool:
     raw_time = str(settings.get("daily_brief", {}).get("morning_time", "08:00"))
     hour, minute = map(int, raw_time.split(":"))

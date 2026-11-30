@@ -74,7 +74,7 @@ export TELEGRAM_CHAT_ID='your-telegram-chat-id'
 
 - 기본은 꺼짐입니다. `.env`에 `OUTFIT_BRIEF_CMD`를 지정하면 폰의 별도 CLI를 stdin/stdout JSON으로 호출합니다. 빈 값이면 추가 캘린더 조회나 코디 호출 없이 기존 알림을 보냅니다.
 - CLI는 요청 JSON 하나를 stdin으로 받아 응답 JSON 하나를 stdout으로 출력해야 합니다. 명령은 shell 없이 실행하며 요청의 제목·장소는 인자로 넣지 않습니다. `.venv/bin/python -m ...` 형태면 작업 디렉터리를 추론하고, 그 외에는 `OUTFIT_BRIEF_CWD`로 명시할 수 있습니다.
-- `daily_brief.morning_time` 기본값은 `08:00`, `home_city`는 `Seoul,KR`입니다. 일정이 없으면 아침 구간(08:00~08:45)에 한 번만 전송합니다. 새 일정이 생긴 뒤의 준비 알림은 별도로 처리합니다.
+- `daily_brief.morning_time` 기본값은 `08:00`, `home_city`는 `Seoul,KR`입니다. 일정이 없으면 아침 구간(08:00~08:45)에 한 번만 전송합니다. 출근 설정이 적용되는 날에는 일정이 있어도 같은 구간에 출근 구간과 그날 일정을 담은 브리프를 한 번 보냅니다. 새 일정이 생긴 뒤의 준비 알림은 별도로 처리합니다.
 - `commute.enabled` 기본값은 `false`입니다. 켜고 선택 환경변수 `WORK_ADDRESS`에 값을 지정하면 `commute.weekdays`에 해당하는 날의 전체 브리프에 `leave`~`return` 구간(기본 월~금 08:20~19:00 KST)을 포함합니다.
 - CLI 실패나 시간 초과는 기존 준비 알림을 막지 않습니다. 한 실행의 CLI 호출 총 시간 예산은 90초이며 원문 에러·요청 데이터는 로그에 남기지 않습니다.
 - weather-outfit-bot CLI와 폰 실키 확인은 짝 저장소 배포 후 별도로 수행합니다. 로컬 테스트는 `tests/fixtures/fake_outfit_brief.py`만 사용합니다.
