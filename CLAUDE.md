@@ -8,7 +8,7 @@
 
 ## 한 줄 요약
 
-Google Calendar 일정 + Maps API로 출발 시각을 계산해 텔레그램으로 "지금 출발해!" 알림을 보내는 Python 봇. Railway에서 분 단위 cron으로 실행.
+Google Calendar 일정과 Maps API로 출발 시각을 계산해 알림을 보내는 Python 봇. begonia 폰의 systemd 사용자 타이머가 `main.py`를 5분마다 실행하며, `shared/config/settings.yaml`의 `notification.enabled_channels`에서 `discord`(Discord webhook), `telegram`(Telegram) 중 하나 또는 둘 다 선택할 수 있다.
 
 ---
 
@@ -61,5 +61,5 @@ current-task-report.md  → tickets/T-XXX-report.md
 
 - `PIPELINE.md`가 현재/다음 태스크 큐의 기준 문서
 - `current-task.md`는 구현 진행 상태, `current-task-report.md`는 QA 결과 전용
-- 외부 API 키 변경, Railway 배포 설정 변경 → 사용자 확인 필요
+- 외부 API 키나 현재 운영 배포 설정을 변경하기 전에는 사용자 확인이 필요하다. begonia 폰의 타이머와 서비스 설정은 [운영 문서](./deploy/begonia_phone.md)를 참고한다.
 - Maps API fallback 정책 변경 → Claude 확인 후 진행
