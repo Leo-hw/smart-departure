@@ -28,10 +28,33 @@ class RuntimeConfigTests(unittest.TestCase):
     def test_get_enabled_channels_normalizes_unique_values(self):
         settings = {
             "notification": {
-                "enabled_channels": [" Discord ", "telegram", "discord"],
+                "enabled_channels": [" Discord ", " ", "telegram", "discord", 7],
             }
         }
-        self.assertEqual(get_enabled_channels(settings), ["discord", "telegram"])
+        self.assertEqual(get_enabled_channels(settings), ["discord", "telegram", "7"])
+
+    def test_get_enabled_channels_accepts_string(self):
+        settings = {"notification": {"enabled_channels": " Telegram "}}
+        self.assertEqual(get_enabled_channels(settings), ["telegram"])
+
+    def test_get_enabled_channels_accepts_empty_list_and_missing_key(self):
+        for notification in ({"enabled_channels": []}, {}):
+            with self.subTest(notification=notification):
+                self.assertEqual(get_enabled_channels({"notification": notification}), [])
+
+    def test_load_settings_defaults_to_discord_when_channels_are_missing(self):
+        with patch("shared.config.runtime_config._read_yaml_settings", return_value={"notification": {}}):
+            settings = load_settings()
+        self.assertEqual(settings["notification"]["enabled_channels"], ["discord"])
+
+    def test_invalid_enabled_channels_raise_configuration_error(self):
+        message = "notification.enabled_channels must be a string or a list"
+        for validate in (get_enabled_channels, validate_environment):
+            for value in (None, 7, {"discord": True}):
+                with self.subTest(function=validate.__name__, value=value):
+                    with self.assertRaises(RuntimeError) as error:
+                        validate({"notification": {"enabled_channels": value}})
+                    self.assertEqual(str(error.exception), message)
 
     def test_validate_environment_requires_only_enabled_channel_vars(self):
         settings = {

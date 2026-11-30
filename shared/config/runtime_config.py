@@ -69,6 +69,8 @@ def get_enabled_channels(settings: dict[str, Any]) -> list[str]:
     raw_channels = settings.get("notification", {}).get("enabled_channels", [])
     if isinstance(raw_channels, str):
         raw_channels = [raw_channels]
+    if not isinstance(raw_channels, list):
+        raise RuntimeError("notification.enabled_channels must be a string or a list")
 
     channels: list[str] = []
     for raw_channel in raw_channels:
