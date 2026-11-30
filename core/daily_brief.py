@@ -192,8 +192,13 @@ def prepare_alert_extras(
     plans: Iterable[SchedulePlan],
     settings: dict[str, Any],
     day: date,
+    *,
+    morning_sent: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
-    """Attach a full brief once, and a compact line to later prep stages."""
+    """Attach a full brief once, and a compact line to later prep stages.
+
+    On commute days, the first outing also gets a compact line after the morning brief is sent.
+    """
     pending = [alert for alert in alerts if alert.alert_type == "prep"]
     if not pending:
         return {}, []
@@ -207,12 +212,14 @@ def prepare_alert_extras(
     extras: dict[str, str] = {}
     failures: list[str] = []
     deadline = clock.monotonic() + DEFAULT_TIMEOUT_SECONDS
+    compact_first = morning_sent and commute_window(day, settings) is not None
     for alert in pending:
-        if alert.event_id == first_id:
-            if not brief_target(alert, first_id):
-                continue
+        is_first = alert.event_id == first_id
+        if is_first and not brief_target(alert, first_id):
+            continue
+        full_brief = is_first and not compact_first
+        if full_brief:
             request = day_request(day, ordered_events, all_plans, settings, include_commute=True)
-            full_brief = True
         else:
             event = by_id.get(alert.event_id) or CalendarEvent(
                 summary=alert.plan.summary,
@@ -222,7 +229,6 @@ def prepare_alert_extras(
                 end_time=alert.plan.event_end,
             )
             request = day_request(day, [event], [alert.plan], settings)
-            full_brief = False
         remaining = deadline - clock.monotonic()
         if remaining <= 0:
             failures.append("budget_exhausted")

@@ -115,8 +115,19 @@ def main() -> int:
                 if day_events is not None:
                     if prep_pending:
                         try:
+                            day_key = f"brief:day:{now.date().isoformat()}"
+                            candidate = PlainTextAlert(
+                                event_id=day_key,
+                                dedup_key=day_key,
+                                event_start=datetime.combine(
+                                    now.date() + timedelta(days=1), time.min, tzinfo=now.tzinfo
+                                ),
+                                text="",
+                            )
+                            _, already = filter_pending_decisions([candidate], settings=settings)
                             extras, reasons = prepare_alert_extras(
-                                pending_alerts, day_events, plans, settings, now.date()
+                                pending_alerts, day_events, plans, settings, now.date(),
+                                morning_sent=bool(already),
                             )
                             outfit_skips.extend(reasons)
                         except Exception:
