@@ -15,6 +15,7 @@ from core.daily_brief import (
     day_request,
     due_trip_briefs,
     is_trip,
+    morning_brief_wanted,
     morning_is_due,
     outfit_enabled,
     packing_is_due,
@@ -122,7 +123,9 @@ def main() -> int:
                         except Exception:
                             outfit_skips.append("request_error")
                     if (
-                        not day_events and not plans and not trip_today and morning_is_due(now, settings)
+                        not trip_today
+                        and morning_brief_wanted(now.date(), day_events, plans, settings)
+                        and morning_is_due(now, settings)
                     ):
                         day_key = f"brief:day:{now.date().isoformat()}"
                         candidate = PlainTextAlert(
@@ -136,7 +139,7 @@ def main() -> int:
                         pending_briefs, _ = filter_pending_decisions([candidate], settings=settings)
                         if pending_briefs:
                             text, _, reason = call_day_brief(
-                                day_request(now.date(), [], [], settings, include_commute=True)
+                                day_request(now.date(), day_events, plans, settings, include_commute=True)
                             )
                             if reason:
                                 outfit_skips.append(reason)

@@ -3,14 +3,17 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import main as entrypoint
 from core.calendar_service import CalendarEvent
-from core.daily_brief import KST, day_request, prepare_alert_extras
+from core.daily_brief import KST, day_request, morning_brief_wanted, prepare_alert_extras
+from core.notifier import NotificationDelivery
 from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
 
 NOW = datetime(2026, 11, 30, 8, 0, tzinfo=KST)
@@ -166,3 +169,69 @@ class CommuteWindowTests(unittest.TestCase):
         self.assert_window(request, 8, 20, 19)
         self.assertNotIn(WORK_ADDRESS, json.dumps(request, ensure_ascii=False))
         self.assertNotIn(WORK_ADDRESS, stdout.getvalue())
+
+    def test_morning_brief_wanted_on_commute_day_with_events(self):
+        self.assertTrue(morning_brief_wanted(NOW.date(), self.events, self.plans, self.settings))
+
+    def test_morning_brief_wanted_falls_back_when_commute_inactive(self):
+        for case, day, commute, env in (
+            ("disabled", NOW.date(), {"enabled": False}, {}),
+            ("missing address", NOW.date(), {}, {"WORK_ADDRESS": ""}),
+            ("Saturday", (NOW + timedelta(days=5)).date(), {}, {}),
+        ):
+            with self.subTest(case=case), patch.dict(self.commute, commute), patch.dict(os.environ, env):
+                self.assertFalse(morning_brief_wanted(day, self.events, self.plans, self.settings))
+                self.assertFalse(morning_brief_wanted(day, [], self.plans, self.settings))
+                self.assertTrue(morning_brief_wanted(day, [], [], self.settings))
+
+    def run_morning_brief(self, *times):
+        self.settings["notification"] = {"enabled_channels": ["discord"]}
+        stdout = io.StringIO()
+
+        def fake_send(channel, decision, message, settings):
+            return NotificationDelivery(channel, decision.event_id, True, dedup_key=decision.dedup_key)
+
+        with (
+            tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tempdir,
+            patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": "fake"}),
+            patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"),
+            patch("core.notifier._send_channel", side_effect=fake_send) as send,
+            patch.object(entrypoint, "load_dotenv_file"),
+            patch.object(entrypoint, "load_settings", return_value=self.settings),
+            patch.object(entrypoint, "validate_environment"),
+            patch.object(entrypoint, "ensure_runtime_dir"),
+            patch.object(entrypoint, "load_or_build_daily_schedule", return_value=self.plans),
+            patch.object(entrypoint, "get_alert_candidates", return_value=[]),
+            patch.object(entrypoint, "get_day_events", return_value=self.events),
+            patch.object(entrypoint, "call_day_brief", return_value=("가짜 날씨", None, None)) as call,
+            patch.object(entrypoint, "datetime", wraps=datetime) as fake_datetime,
+            redirect_stdout(stdout),
+        ):
+            fake_datetime.now.side_effect = times
+            for _ in times:
+                self.assertEqual(entrypoint.main(), 0)
+
+        return call, send, stdout.getvalue()
+
+    def test_main_sends_commute_morning_brief_with_events_once(self):
+        call, send, stdout = self.run_morning_brief(
+            NOW, NOW + timedelta(minutes=5), NOW + timedelta(minutes=10)
+        )
+
+        send.assert_called_once()
+        _, decision, message, _ = send.call_args.args
+        self.assertEqual(decision.dedup_key, f"brief:day:{NOW.date().isoformat()}")
+        self.assertIn("오늘의 날씨", message)
+        call.assert_called_once()
+        request = call.call_args.args[0]
+        self.assert_window(request, 8, 20, 19)
+        self.assertEqual(len(request["segments"]), 2)
+        self.assertNotIn(WORK_ADDRESS, json.dumps(request, ensure_ascii=False))
+        self.assertNotIn(WORK_ADDRESS, stdout)
+
+    def test_main_non_commute_day_with_events_skips_morning_brief(self):
+        self.commute["enabled"] = False
+        call, send, _ = self.run_morning_brief(NOW)
+
+        call.assert_not_called()
+        send.assert_not_called()
