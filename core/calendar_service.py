@@ -49,6 +49,99 @@ class CalendarEvent:
     end_time: datetime | None = None
 
 
+@dataclass(frozen=True)
+class TripEvent:
+    """Calendar event dates in KST, with an inclusive last day."""
+
+    summary: str
+    location: str
+    start_date: date
+    end_date: date
+    event_id: str
+    all_day: bool
+
+
+def get_trip_candidates(day: date) -> list[TripEvent]:
+    """Read all-day and multi-day events overlapping today or tomorrow."""
+    window_start = datetime.combine(day, time.min, tzinfo=KST)
+    window_end = window_start + timedelta(days=2)
+    calendar_ids = _parse_calendar_ids(os.environ.get("GOOGLE_CALENDAR_IDS"))
+    service = _build_calendar_service()
+
+    seen_event_ids: set[str] = set()
+    events: list[TripEvent] = []
+    accessible_calendars = 0
+
+    for slot, calendar_id in enumerate(calendar_ids, start=1):
+        try:
+            response = (
+                service.events()
+                .list(
+                    calendarId=calendar_id,
+                    timeMin=window_start.isoformat(),
+                    timeMax=window_end.isoformat(),
+                    singleEvents=True,
+                    orderBy="startTime",
+                    timeZone="Asia/Seoul",
+                )
+                .execute(num_retries=CALENDAR_API_RETRIES)
+            )
+        except HttpError as exc:
+            status = int(exc.resp.status)
+            if status not in {403, 404} or _is_global_403(exc):
+                raise
+            print(
+                f"[smart-departure] calendar unavailable: slot={slot} status={status}",
+                file=sys.stderr,
+            )
+            continue
+
+        accessible_calendars += 1
+
+        for item in response.get("items", []):
+            event = _normalize_trip_candidate(item)
+            if event is None:
+                continue
+            if event.event_id in seen_event_ids:
+                continue
+            seen_event_ids.add(event.event_id)
+            events.append(event)
+
+    if accessible_calendars == 0:
+        raise RuntimeError("All configured calendars are unavailable")
+
+    return events
+
+
+def _normalize_trip_candidate(item: dict[str, Any]) -> TripEvent | None:
+    event_id = str(item.get("id") or "").strip()
+    if not event_id:
+        return None
+
+    start, end = item.get("start") or {}, item.get("end") or {}
+    all_day = bool(start.get("date"))
+    if all_day:
+        start_date = date.fromisoformat(start["date"])
+        end_date = start_date
+        if end.get("date"):
+            end_date = date.fromisoformat(end["date"]) - timedelta(days=1)
+    else:
+        start_time = _parse_event_start_time(start)
+        end_time = _parse_event_start_time(end)
+        if start_time is None or end_time is None or end_time.date() <= start_time.date():
+            return None
+        start_date, end_date = start_time.date(), end_time.date()
+
+    return TripEvent(
+        summary=str(item.get("summary") or "").strip(),
+        location=str(item.get("location") or "").strip(),
+        start_date=start_date,
+        end_date=end_date,
+        event_id=event_id,
+        all_day=all_day,
+    )
+
+
 def get_upcoming_events(lookahead_hours: int | None = None) -> list[CalendarEvent]:
     """Return upcoming events with locations inside the configured lookahead window."""
     settings = load_settings()

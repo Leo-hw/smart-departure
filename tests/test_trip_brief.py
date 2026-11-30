@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import main as entrypoint
+from core.calendar_service import CalendarEvent, TripEvent, _normalize_trip_candidate
+from core.daily_brief import KST, call_day_brief, due_trip_briefs, is_trip, trip_request
+from core.notifier import NotificationDelivery, format_scheduled_alert_message
+from core.scheduler import ScheduledAlert
+from tests.test_daily_brief import COMMAND, make_plan
+
+START = date(2026, 12, 5)
+END = date(2026, 12, 7)
+MORNING = datetime(2026, 12, 5, 8, tzinfo=KST)
+EVENING = datetime(2026, 12, 4, 21, tzinfo=KST)
+TRIP = TripEvent("가상 여행", "가상도시 OO", START, END, "fake-trip", True)
+
+
+class TripBriefTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = {
+            "user": {"default_transport": "transit"},
+            "daily_brief": {"home_city": "FixtureHome,XX", "home_aliases": ["서울"]},
+            "prep_profiles": {"travel": {"keywords": ["여행", "공항", "TRIP"]}},
+            "notification": {"enabled_channels": ["discord"]},
+            "schedule": {"alert_window_minutes": 15},
+        }
+
+    def test_all_day_with_travel_keyword_is_trip(self):
+        self.assertTrue(is_trip(replace(TRIP, summary="가상 trip", location=""), self.settings))
+
+    def test_all_day_outside_home_location_is_trip(self):
+        self.assertTrue(is_trip(replace(TRIP, summary="가상 일정"), self.settings))
+
+    def test_all_day_home_location_without_keyword_is_not_trip(self):
+        self.assertFalse(is_trip(
+            replace(TRIP, summary="가상 일정", location="서울 가상구"), self.settings
+        ))
+        del self.settings["daily_brief"]["home_aliases"]
+        self.assertFalse(is_trip(
+            replace(TRIP, summary="가상 일정", location="fixturehome OO"), self.settings
+        ))
+
+    def test_all_day_without_location_or_keyword_is_not_trip(self):
+        self.assertFalse(is_trip(replace(TRIP, summary="가상 일정", location=""), self.settings))
+
+    def test_single_day_timed_airport_event_is_not_trip(self):
+        event = replace(TRIP, summary="가상 공항", end_date=START, all_day=False)
+        self.assertFalse(is_trip(event, self.settings))
+
+    def test_multi_day_timed_event_with_keyword_is_trip(self):
+        self.assertTrue(is_trip(replace(TRIP, all_day=False, location=""), self.settings))
+
+    def test_all_day_end_date_is_exclusive(self):
+        raw = {"id": "fake-trip", "start": {"date": "2026-12-05"}}
+        event = _normalize_trip_candidate({**raw, "end": {"date": "2026-12-08"}})
+        self.assertEqual(event.end_date, END)
+        self.assertEqual(_normalize_trip_candidate(raw).end_date, START)
+
+    def test_trip_request_packing_and_daily_shape(self):
+        packing = {
+            "version": 1, "kind": "trip", "start_date": "2026-12-05",
+            "end_date": "2026-12-07", "location": "가상도시 OO",
+            "home_city": "FixtureHome,XX", "mode": "packing",
+        }
+        self.assertEqual(trip_request(TRIP, self.settings, "packing"), packing)
+        self.assertEqual(
+            trip_request(TRIP, self.settings, "daily", START),
+            {**packing, "mode": "daily", "date": "2026-12-05"},
+        )
+
+    def test_due_trip_briefs_packing_window_and_daily_range(self):
+        for now, mode, key in (
+            (EVENING, "packing", "brief:trip-pack:fake-trip"),
+            (EVENING + timedelta(minutes=45), None, None),
+            (EVENING + timedelta(minutes=50), None, None),
+            (MORNING.replace(minute=10), "daily", "brief:trip-day:fake-trip:2026-12-05"),
+            (MORNING.replace(day=7, minute=10), "daily", "brief:trip-day:fake-trip:2026-12-07"),
+            (MORNING.replace(day=8), None, None),
+        ):
+            with self.subTest(now=now):
+                due = due_trip_briefs(now, [TRIP], self.settings)
+                expected = []
+                if mode:
+                    anchor = now.replace(hour=0, minute=0) + timedelta(days=1)
+                    expected.append((TRIP, mode, key, anchor))
+                self.assertEqual(due, expected)
+
+    def run_main(self, now, *, trips=(TRIP,), prep=None, mode="ok", command=COMMAND,
+                 request_error=None, runs=3):
+        sent = []
+        output = io.StringIO()
+
+        def fake_send(channel, decision, message, settings):
+            sent.append(message)
+            return NotificationDelivery(channel, decision.event_id, True,
+                                        dedup_key=decision.dedup_key)
+
+        def invoke(request):
+            return call_day_brief(request, timeout_seconds=0.05 if mode == "sleep" else 5)
+
+        with ExitStack() as stack:
+            tempdir = stack.enter_context(tempfile.TemporaryDirectory(dir=entrypoint.BASE_DIR))
+            stack.enter_context(redirect_stdout(output))
+            stack.enter_context(patch.dict(os.environ, {
+                "OUTFIT_BRIEF_CMD": command, "OUTFIT_BRIEF_CWD": str(entrypoint.BASE_DIR),
+                "FAKE_BRIEF_MODE": mode,
+            }))
+            stack.enter_context(patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent.json"))
+            dedup_clock = stack.enter_context(patch("core.dedup._current_time_kst"))
+            stack.enter_context(patch("core.notifier._send_channel", side_effect=fake_send))
+            entrypoint_patches = {
+                "load_dotenv_file": {},
+                "load_settings": {"return_value": self.settings},
+                "validate_environment": {"return_value": {"GOOGLE_CALENDAR_IDS": "fake"}},
+                "ensure_runtime_dir": {},
+                "datetime": {"wraps": datetime},
+                "get_day_events": {"return_value": []},
+                "load_or_build_daily_schedule": {"return_value": [prep.plan] if prep else []},
+                "get_alert_candidates": {"return_value": [prep] if prep else []},
+                "get_trip_candidates": (
+                    {"side_effect": trips} if isinstance(trips, Exception)
+                    else {"return_value": trips}
+                ),
+                "call_day_brief": {"side_effect": invoke},
+            }
+            if request_error:
+                entrypoint_patches["trip_request"] = {"side_effect": request_error}
+            mocked = {
+                name: stack.enter_context(patch.object(entrypoint, name, **options))
+                for name, options in entrypoint_patches.items()
+            }
+            for start in (now,) if isinstance(now, datetime) else now:
+                for run in range(runs):
+                    instant = start + timedelta(minutes=run * 5)
+                    mocked["datetime"].now.return_value = instant
+                    dedup_clock.return_value = instant
+                    self.assertEqual(entrypoint.main(), 0)
+
+        requests = [call.args[0] for call in mocked["call_day_brief"].call_args_list]
+        return sent, requests, output.getvalue(), mocked["get_trip_candidates"].call_count
+
+    def test_main_packing_sent_once_across_runs(self):
+        sent, requests, _, _ = self.run_main(EVENING)
+        self.assertEqual(requests, [trip_request(TRIP, self.settings, "packing")])
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith("🧳 내일 여행 짐 챙기기\n\n"))
+
+    def test_main_trip_daily_sent_once_and_suppresses_day_brief(self):
+        sent, requests, _, _ = self.run_main([MORNING, MORNING + timedelta(days=1)])
+        self.assertEqual(requests, [
+            trip_request(TRIP, self.settings, "daily", day)
+            for day in (START, START + timedelta(days=1))
+        ])
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(all(message.startswith("🧭 오늘의 여행 코디\n\n") for message in sent))
+
+    def test_main_overlapping_trips_use_one_call_per_run_in_order(self):
+        first = replace(
+            TRIP, start_date=START - timedelta(days=1), event_id="fake-first", location="가상도시 A"
+        )
+        second = replace(TRIP, event_id="fake-a", location="가상도시 B")
+        sent, requests, _, _ = self.run_main(MORNING, trips=(TRIP, second, first), runs=1)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(requests, [trip_request(first, self.settings, "daily", START)])
+        _, requests, _, _ = self.run_main(MORNING, trips=(TRIP, second, first))
+        self.assertEqual([request["location"] for request in requests],
+                         [first.location, second.location, TRIP.location])
+
+    def test_main_trip_failure_keeps_prep_alert(self):
+        event = CalendarEvent("가상 일정", "가상 장소", EVENING + timedelta(hours=1), "fake-prep")
+        plan = make_plan(event, 20)
+        stage = plan.stages[0]
+        prep = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
+                              stage_label=stage.label)
+        cases = [
+            ("trip_calendar_error", {"trips": RuntimeError("가상 캘린더 오류")}),
+            ("trip_error", {"request_error": ValueError("가상 요청 오류")}),
+            ("exit_nonzero", {"mode": "exit"}),
+            ("not_ok", {"mode": "not_ok"}),
+            ("invalid_json", {"mode": "broken"}),
+            ("timeout", {"mode": "sleep"}),
+        ]
+        for reason, options in cases:
+            with self.subTest(reason=reason):
+                sent, requests, output, _ = self.run_main(EVENING, prep=prep, **options)
+                self.assertEqual(sent, [format_scheduled_alert_message(prep)])
+                self.assertIn(f"outfit=skipped reason={reason}", output)
+                self.assertNotIn(TRIP.location, output)
+                self.assertNotIn(TRIP.event_id, output)
+                if "mode" in options:
+                    self.assertEqual(len(requests), 3)
+
+    def test_main_morning_calendar_failure_allows_day_brief(self):
+        sent, requests, output, _ = self.run_main(MORNING, trips=RuntimeError("가상 오류"))
+        self.assertEqual([request["kind"] for request in requests], ["day"])
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith("🌤️ 오늘의 날씨와 옷차림"))
+        self.assertIn("outfit=skipped reason=trip_calendar_error", output)
+
+    def test_main_daily_cli_failure_still_suppresses_day_brief(self):
+        sent, requests, output, _ = self.run_main(MORNING, mode="exit")
+        self.assertEqual(sent, [])
+        self.assertEqual([request["kind"] for request in requests], ["trip"] * 3)
+        self.assertIn("outfit=skipped reason=exit_nonzero", output)
+
+    def test_main_outside_windows_skips_trip_query(self):
+        sent, requests, _, queries = self.run_main(MORNING.replace(hour=12))
+        self.assertEqual((sent, requests, queries), ([], [], 0))
+
+    def test_main_disabled_command_skips_trip_query(self):
+        sent, requests, _, queries = self.run_main(MORNING, command="")
+        self.assertEqual((sent, requests, queries), ([], [], 0))

@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.calendar_service import get_day_events
+from core.calendar_service import get_day_events, get_trip_candidates
 from core.daily_brief import (
     call_day_brief,
     day_request,
+    due_trip_briefs,
+    is_trip,
     morning_is_due,
     outfit_enabled,
+    packing_is_due,
     prepare_alert_extras,
+    trip_request,
 )
 from core.dedup import (
     filter_pending_decisions,
@@ -39,6 +45,42 @@ def ensure_runtime_dir() -> None:
     RUNTIME_DIR.mkdir(exist_ok=True)
 
 
+def _trip_brief(
+    now: datetime, settings: dict[str, Any], outfit_skips: list[str]
+) -> tuple[bool, PlainTextAlert | None]:
+    trip_today = False
+    try:
+        if not (morning_is_due(now, settings) or packing_is_due(now, settings)):
+            return trip_today, None
+        try:
+            candidates = get_trip_candidates(now.date())
+        except Exception:
+            outfit_skips.append("trip_calendar_error")
+            return trip_today, None
+
+        trips = [event for event in candidates if is_trip(event, settings)]
+        trip_today = any(trip.start_date <= now.date() <= trip.end_date for trip in trips)
+        for trip, mode, key, event_start in due_trip_briefs(now, trips, settings):
+            candidate = PlainTextAlert(
+                event_id=key, dedup_key=key, event_start=event_start, text=""
+            )
+            pending_briefs, _ = filter_pending_decisions([candidate], settings=settings)
+            if not pending_briefs:
+                continue
+            text, _, reason = call_day_brief(trip_request(trip, settings, mode, now.date()))
+            if reason:
+                outfit_skips.append(reason)
+            elif text:
+                header = (
+                    "🧳 내일 여행 짐 챙기기" if mode == "packing" else "🧭 오늘의 여행 코디"
+                )
+                return trip_today, replace(candidate, text=header + "\n\n" + text)
+            break
+    except Exception:
+        outfit_skips.append("trip_error")
+    return trip_today, None
+
+
 def main() -> int:
     settings = None
     outfit_skips: list[str] = []
@@ -60,6 +102,9 @@ def main() -> int:
         morning_alerts: list[PlainTextAlert] = []
         if outfit_enabled():
             now = datetime.now(ZoneInfo("Asia/Seoul"))
+            trip_today, trip_alert = _trip_brief(now, settings, outfit_skips)
+            if trip_alert is not None:
+                morning_alerts.append(trip_alert)
             prep_pending = any(alert.alert_type == "prep" for alert in pending_alerts)
             if prep_pending or morning_is_due(now, settings):
                 try:
@@ -76,7 +121,9 @@ def main() -> int:
                             outfit_skips.extend(reasons)
                         except Exception:
                             outfit_skips.append("request_error")
-                    if not day_events and not plans and morning_is_due(now, settings):
+                    if (
+                        not day_events and not plans and not trip_today and morning_is_due(now, settings)
+                    ):
                         day_key = f"brief:day:{now.date().isoformat()}"
                         candidate = PlainTextAlert(
                             event_id=day_key,

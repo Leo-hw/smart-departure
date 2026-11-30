@@ -4,7 +4,7 @@ import io
 import json
 import unittest
 from contextlib import redirect_stderr
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -168,6 +168,41 @@ class CalendarServiceTests(unittest.TestCase):
         self.assertEqual(events[1].location, "")
         self.assertEqual(service.events().calls[0]["timeMin"], "2026-04-15T00:00:00+09:00")
         self.assertEqual(service.events().calls[0]["timeMax"], "2026-04-16T00:00:00+09:00")
+
+    def test_get_trip_candidates_includes_all_day_and_ongoing_events(self):
+        all_day = {
+            "id": "all-day", "summary": "가상 여행",
+            "start": {"date": "2026-04-15"}, "end": {"date": "2026-04-18"},
+        }
+        ongoing = {
+            "id": "ongoing", "summary": "가상 출장", "location": "가상도시 OO",
+            "start": {"dateTime": "2026-04-14T14:00:00Z"},
+            "end": {"dateTime": "2026-04-15T15:00:00Z"},
+        }
+        timed = {
+            "id": "timed", "summary": "가상 공항", "location": "가상 장소",
+            "start": {"dateTime": "2026-04-15T01:00:00Z"},
+            "end": {"dateTime": "2026-04-15T02:00:00Z"},
+        }
+        service = _FakeService({
+            "calendar-a": {"items": [all_day, ongoing, timed]},
+            "calendar-b": {"items": [all_day]},
+        })
+        day = date(2026, 4, 15)
+        with self._calendar_context("calendar-a,calendar-b", service):
+            candidates = calendar_service.get_trip_candidates(day)
+            upcoming = calendar_service.get_upcoming_events()
+            daily = calendar_service.get_day_events(day)
+
+        self.assertEqual([event.event_id for event in candidates], ["all-day", "ongoing"])
+        self.assertEqual(candidates[0].end_date, date(2026, 4, 17))
+        self.assertEqual(candidates[1].start_date, date(2026, 4, 14))
+        self.assertEqual(candidates[1].end_date, date(2026, 4, 16))
+        self.assertEqual([event.event_id for event in upcoming], ["timed"])
+        self.assertEqual([event.event_id for event in daily], ["timed"])
+        for call in service.events().calls[:2]:
+            self.assertEqual(call["timeMin"], "2026-04-15T00:00:00+09:00")
+            self.assertEqual(call["timeMax"], "2026-04-17T00:00:00+09:00")
 
     def test_calendar_request_retries_transient_failures_then_succeeds(self):
         class RetryRequest:

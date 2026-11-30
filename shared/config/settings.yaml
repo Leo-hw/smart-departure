@@ -23,6 +23,8 @@ schedule:
 
 daily_brief:
   morning_time: "08:00"
+  packing_time: "21:00"
+  home_aliases: ["서울", "Seoul"]
   home_city: "Seoul,KR"
 
 commute:

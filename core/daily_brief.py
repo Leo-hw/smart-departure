@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
-from core.calendar_service import CalendarEvent
+from core.calendar_service import CalendarEvent, TripEvent
 from core.scheduler import SchedulePlan, ScheduledAlert
 
 KST = ZoneInfo("Asia/Seoul")
@@ -114,6 +114,65 @@ def morning_is_due(now: datetime, settings: dict[str, Any]) -> bool:
     hour, minute = map(int, raw_time.split(":"))
     start = datetime.combine(now.date(), time(hour, minute), tzinfo=KST)
     return start <= now < start + timedelta(minutes=45)
+
+
+def is_trip(event: TripEvent, settings: dict[str, Any]) -> bool:
+    if not event.all_day and event.start_date == event.end_date:
+        return False
+
+    keywords = settings.get("prep_profiles", {}).get("travel", {}).get("keywords", [])
+    if any(str(keyword).casefold() in event.summary.casefold() for keyword in keywords):
+        return True
+
+    brief_settings = settings.get("daily_brief", {})
+    home_city = str(brief_settings.get("home_city", "Seoul,KR"))
+    aliases = brief_settings.get("home_aliases", [home_city.split(",")[0].strip()])
+    location = event.location.strip().casefold()
+    return bool(location) and not any(str(alias).casefold() in location for alias in aliases)
+
+
+def trip_request(
+    event: TripEvent, settings: dict[str, Any], mode: str, day: date | None = None
+) -> dict[str, Any]:
+    request = {
+        "version": 1,
+        "kind": "trip",
+        "start_date": event.start_date.isoformat(),
+        "end_date": event.end_date.isoformat(),
+        "location": event.location,
+        "home_city": str(settings.get("daily_brief", {}).get("home_city", "Seoul,KR")),
+        "mode": mode,
+    }
+    if mode == "daily":
+        if day is None:
+            raise ValueError("A daily trip brief requires a date")
+        request["date"] = day.isoformat()
+    return request
+
+
+def packing_is_due(now: datetime, settings: dict[str, Any]) -> bool:
+    raw_time = str(settings.get("daily_brief", {}).get("packing_time", "21:00"))
+    hour, minute = map(int, raw_time.split(":"))
+    start = datetime.combine(now.date(), time(hour, minute), tzinfo=KST)
+    return start <= now < start + timedelta(minutes=45)
+
+
+def due_trip_briefs(
+    now: datetime, trips: Iterable[TripEvent], settings: dict[str, Any]
+) -> list[tuple[TripEvent, str, str, datetime]]:
+    today = now.date()
+    tomorrow = today + timedelta(days=1)
+    packing_due = packing_is_due(now, settings)
+    morning_due = morning_is_due(now, settings)
+    expiry_anchor = datetime.combine(tomorrow, time.min, tzinfo=KST)
+    due = []
+    for trip in sorted(trips, key=lambda event: (event.start_date, event.event_id)):
+        if packing_due and trip.start_date == tomorrow:
+            due.append((trip, "packing", f"brief:trip-pack:{trip.event_id}", expiry_anchor))
+        elif morning_due and trip.start_date <= today <= trip.end_date:
+            key = f"brief:trip-day:{trip.event_id}:{today.isoformat()}"
+            due.append((trip, "daily", key, expiry_anchor))
+    return due
 
 
 def brief_target(alert: ScheduledAlert, first_event_id: str) -> bool:
