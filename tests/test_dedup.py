@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -94,6 +95,47 @@ class DedupTests(unittest.TestCase):
         persisted = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
         self.assertEqual(persisted, {})
 
+    def test_filter_pending_decisions_recovers_from_truncated_json(self):
+        self.sent_alerts_path.write_text('{"unfinished":', encoding="utf-8")
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+        self.assertEqual(pending, [self.decision])
+        self.assertEqual(skipped, [])
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), {})
+
+    def test_filter_pending_decisions_removes_malformed_records(self):
+        sent_record = {
+            "status": "sent",
+            "sent_at": self.now.isoformat(),
+            "event_start": self.decision.event.start_time.isoformat(),
+        }
+        sent_records = {short_id(self.decision.event.event_id): sent_record}
+        malformed_records = {
+            "fake-non-object": [],
+            "fake-missing-start": {"status": "sent"},
+            "fake-invalid-start": {**sent_record, "event_start": "invalid"},
+            "fake-array-status": {**sent_record, "status": ["sent"]},
+            "fake-object-status": {**sent_record, "status": {"value": "sent"}},
+            "fake-unknown-status": {**sent_record, "status": "unknown"},
+        }
+        candidates = [
+            replace(self.decision, event=replace(self.decision.event, event_id=event_id))
+            for event_id in malformed_records
+        ]
+        records = {**sent_records, **{short_id(key): value for key, value in malformed_records.items()}}
+        self.sent_alerts_path.write_text(json.dumps(records), encoding="utf-8")
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            pending, skipped = filter_pending_decisions(
+                [*candidates, self.decision], self.settings, now=self.now,
+            )
+
+        self.assertEqual(pending, candidates)
+        self.assertEqual(skipped, [self.decision])
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), sent_records)
+
     def test_mark_successful_deliveries_persists_sent_alert(self):
         with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
             mark_successful_deliveries([self.decision], self.settings, now=self.now)
@@ -148,10 +190,18 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(pending, [])
         self.assertEqual(skipped, [self.decision])
         self.assertEqual(list(persisted), [short_id("event-1")])
+        self.assertTrue({"event_id", "summary", "location"}.isdisjoint(persisted[short_id("event-1")]))
         serialized = json.dumps(persisted, ensure_ascii=False)
         self.assertNotIn("event-1", serialized)
         self.assertNotIn("스터디 모임", serialized)
         self.assertNotIn("강남구 역삼동 OO카페", serialized)
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+        self.assertEqual(pending, [])
+        self.assertEqual(skipped, [self.decision])
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), persisted)
 
     def test_older_missed_prep_is_persisted_as_skipped(self):
         plan = SchedulePlan(
@@ -184,14 +234,24 @@ class DedupTests(unittest.TestCase):
             stage_id="late",
         )
 
+        unrecorded = ScheduledAlert("departure", plan.departure_time, plan)
         selected, sealed = select_latest_prep_alerts([older, latest], now=self.now)
         with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
             mark_skipped_deliveries(sealed, self.settings, now=self.now)
+            mark_successful_deliveries(selected, self.settings, now=self.now)
+            pending, skipped = filter_pending_decisions(
+                [older, latest, unrecorded], self.settings, now=self.now,
+            )
 
         persisted = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
         self.assertEqual([item.dedup_key for item in selected], [latest.dedup_key])
+        self.assertEqual(pending, [unrecorded])
+        self.assertEqual(skipped, [older, latest])
+        self.assertEqual(
+            {key: record["status"] for key, record in persisted.items()},
+            {short_id(older.dedup_key): "skipped", short_id(latest.dedup_key): "sent"},
+        )
         hashed_key = short_id(older.dedup_key)
-        self.assertEqual(persisted[hashed_key]["status"], "skipped")
         self.assertEqual(
             persisted[hashed_key]["event_start"],
             plan.event_start.isoformat(),

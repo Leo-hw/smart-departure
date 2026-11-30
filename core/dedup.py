@@ -127,6 +127,9 @@ def _prune_expired_records(
     for dedup_key, record in sent_alerts.items():
         if not isinstance(record, dict):
             continue
+        status = record.get("status")
+        if not isinstance(status, str) or status not in {"sent", "skipped"}:
+            continue
         event_start = record.get("event_start")
         if not isinstance(event_start, str):
             continue
