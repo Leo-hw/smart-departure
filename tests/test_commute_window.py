@@ -195,7 +195,7 @@ class CommuteWindowTests(unittest.TestCase):
             tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tempdir,
             patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": "fake"}),
             patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"),
-            patch("core.dedup._current_time_kst", return_value=NOW),
+            patch("core.dedup._current_time_kst") as dedup_clock,
             patch("core.notifier._send_channel", side_effect=fake_send) as send,
             patch.object(entrypoint, "load_dotenv_file"),
             patch.object(entrypoint, "load_settings", return_value=self.settings),
@@ -204,12 +204,14 @@ class CommuteWindowTests(unittest.TestCase):
             patch.object(entrypoint, "load_or_build_daily_schedule", return_value=self.plans),
             patch.object(entrypoint, "get_alert_candidates", return_value=[]),
             patch.object(entrypoint, "get_day_events", return_value=self.events),
+            patch.object(entrypoint, "get_trip_candidates", return_value=[]),
             patch.object(entrypoint, "call_day_brief", return_value=("가짜 날씨", None, None)) as call,
             patch.object(entrypoint, "datetime", wraps=datetime) as fake_datetime,
             redirect_stdout(stdout),
         ):
-            fake_datetime.now.side_effect = times
-            for _ in times:
+            for now in times:
+                fake_datetime.now.return_value = now
+                dedup_clock.return_value = now
                 self.assertEqual(entrypoint.main(), 0)
 
         return call, send, stdout.getvalue()

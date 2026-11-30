@@ -130,6 +130,46 @@ class TripBriefTests(unittest.TestCase):
                     expected.append((TRIP, mode, key, anchor))
                 self.assertEqual(due, expected)
 
+    def test_invalid_packing_time_preserves_custom_morning_window(self):
+        custom_morning = MORNING.replace(hour=9, minute=5)
+        brief = self.settings["daily_brief"]
+        brief["morning_time"] = "9:05"
+        invalid_settings = (
+            {},
+            *({"packing_time": value} for value in (
+                None, 2100, "", "21-00", "21:00:00", "24:00", "21:60",
+            )),
+        )
+        for overrides in invalid_settings:
+            settings = {**self.settings, "daily_brief": {**brief, **overrides}}
+            for now, expected in (
+                (EVENING - timedelta(minutes=1), []),
+                (EVENING, ["packing"]),
+                (EVENING + timedelta(minutes=45), []),
+                (MORNING, []),
+                (custom_morning, ["daily"]),
+                (custom_morning + timedelta(minutes=45), []),
+            ):
+                with self.subTest(overrides=overrides, now=now):
+                    due = due_trip_briefs(now, [TRIP], settings)
+                    self.assertEqual([mode for _, mode, _, _ in due], expected)
+
+    def test_invalid_morning_time_preserves_custom_packing_window(self):
+        self.settings["daily_brief"].update(morning_time="08:60", packing_time=" 22 : 5 ")
+        custom_evening = EVENING.replace(hour=22, minute=5)
+        for now, expected in (
+            (MORNING, ["daily"]),
+            (MORNING + timedelta(minutes=45), []),
+            (EVENING, []),
+            (custom_evening - timedelta(minutes=1), []),
+            (custom_evening, ["packing"]),
+            (custom_evening + timedelta(minutes=44), ["packing"]),
+            (custom_evening + timedelta(minutes=45), []),
+        ):
+            with self.subTest(now=now):
+                due = due_trip_briefs(now, [TRIP], self.settings)
+                self.assertEqual([mode for _, mode, _, _ in due], expected)
+
     def run_main(self, now, *, trips=(TRIP,), prep=None, mode="ok", command=COMMAND,
                  request_error=None, runs=3):
         sent = []
@@ -183,6 +223,16 @@ class TripBriefTests(unittest.TestCase):
 
         requests = [call.args[0] for call in mocked["call_day_brief"].call_args_list]
         return sent, requests, output.getvalue(), mocked["get_trip_candidates"].call_count
+
+    def test_main_invalid_times_send_each_default_brief_once(self):
+        self.settings["daily_brief"].update(morning_time="08:00:00", packing_time="21:60")
+        morning = EVENING.replace(hour=8)
+        sent, requests, _, _ = self.run_main([morning, EVENING])
+        self.assertEqual([request["kind"] for request in requests], ["day", "trip"])
+        self.assertEqual(requests[1], trip_request(TRIP, self.settings, "packing"))
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(sent[0].startswith("🌤️ 오늘의 날씨와 옷차림"))
+        self.assertTrue(sent[1].startswith("🧳 내일 여행 짐 챙기기\n\n"))
 
     def test_main_packing_sent_once_across_runs(self):
         sent, requests, _, _ = self.run_main(EVENING)

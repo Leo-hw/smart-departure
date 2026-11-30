@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import main as entrypoint
 from core.calendar_service import CalendarEvent
-from core.daily_brief import call_day_brief, day_request, prepare_alert_extras
+from core.daily_brief import call_day_brief, day_request, morning_is_due, prepare_alert_extras
 from core.notifier import NotificationDelivery, format_scheduled_alert_message, send_notifications
 from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
 
@@ -43,6 +43,30 @@ class DailyBriefTests(unittest.TestCase):
             "notification": {"enabled_channels": ["discord"]},
             "schedule": {"alert_window_minutes": 15},
         }
+
+    def test_morning_time_defaults_for_missing_or_invalid_settings(self):
+        brief = self.settings["daily_brief"]
+        brief.pop("morning_time")
+        invalid_settings = (
+            {},
+            *({"morning_time": value} for value in (
+                None, 800, "", "08-00", "08:00:00", "24:00", "08:60", "+8:00", "0_8:00",
+            )),
+        )
+        for overrides in invalid_settings:
+            with self.subTest(overrides=overrides):
+                settings = {**self.settings, "daily_brief": {**brief, **overrides}}
+                self.assertFalse(morning_is_due(NOW - timedelta(minutes=1), settings))
+                self.assertTrue(morning_is_due(NOW, settings))
+                self.assertFalse(morning_is_due(NOW + timedelta(minutes=45), settings))
+
+    def test_custom_morning_time_window(self):
+        for value in (" 9:05 ", " 9 : 5 "):
+            self.settings["daily_brief"]["morning_time"] = value
+            for minute, expected in ((4, False), (5, True), (49, True), (50, False)):
+                with self.subTest(value=value, minute=minute):
+                    now = NOW.replace(hour=9, minute=minute)
+                    self.assertEqual(morning_is_due(now, self.settings), expected)
 
     def test_two_events_window_and_missing_end(self):
         first = CalendarEvent("첫 일정", "가상 장소 A", NOW.replace(hour=16), "a",
@@ -143,11 +167,11 @@ class DailyBriefTests(unittest.TestCase):
             return NotificationDelivery(channel, decision.event_id, True,
                                         dedup_key=decision.dedup_key)
 
-        with tempfile.TemporaryDirectory() as tempdir, patch.dict(os.environ, {
+        with tempfile.TemporaryDirectory(dir=entrypoint.BASE_DIR) as tempdir, patch.dict(os.environ, {
             "OUTFIT_BRIEF_CMD": COMMAND, "FAKE_BRIEF_MODE": "ok",
         }), patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"), patch(
             "core.dedup._current_time_kst", return_value=NOW
-        ), patch.object(
+        ), patch.object(entrypoint, "get_trip_candidates", return_value=[]), patch.object(
             entrypoint, "load_dotenv_file"
         ), patch.object(entrypoint, "load_settings", return_value=self.settings), patch.object(
             entrypoint, "validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "fake"}

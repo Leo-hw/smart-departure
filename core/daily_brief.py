@@ -121,10 +121,23 @@ def morning_brief_wanted(
     return not day_events and not plans
 
 
+def _parse_brief_time(raw_time: object, default: time) -> time:
+    if not isinstance(raw_time, str):
+        return default
+
+    parts = [part.strip() for part in raw_time.split(":")]
+    if len(parts) != 2 or not all(part.isdecimal() for part in parts):
+        return default
+
+    try:
+        return time(*map(int, parts))
+    except ValueError:
+        return default
+
+
 def morning_is_due(now: datetime, settings: dict[str, Any]) -> bool:
-    raw_time = str(settings.get("daily_brief", {}).get("morning_time", "08:00"))
-    hour, minute = map(int, raw_time.split(":"))
-    start = datetime.combine(now.date(), time(hour, minute), tzinfo=KST)
+    raw_time = settings.get("daily_brief", {}).get("morning_time")
+    start = datetime.combine(now.date(), _parse_brief_time(raw_time, time(8)), tzinfo=KST)
     return start <= now < start + timedelta(minutes=45)
 
 
@@ -163,9 +176,8 @@ def trip_request(
 
 
 def packing_is_due(now: datetime, settings: dict[str, Any]) -> bool:
-    raw_time = str(settings.get("daily_brief", {}).get("packing_time", "21:00"))
-    hour, minute = map(int, raw_time.split(":"))
-    start = datetime.combine(now.date(), time(hour, minute), tzinfo=KST)
+    raw_time = settings.get("daily_brief", {}).get("packing_time")
+    start = datetime.combine(now.date(), _parse_brief_time(raw_time, time(21)), tzinfo=KST)
     return start <= now < start + timedelta(minutes=45)
 
 
