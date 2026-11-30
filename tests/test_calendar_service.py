@@ -197,12 +197,27 @@ class CalendarServiceTests(unittest.TestCase):
         self.assertEqual([event.event_id for event in candidates], ["all-day", "ongoing"])
         self.assertEqual(candidates[0].end_date, date(2026, 4, 17))
         self.assertEqual(candidates[1].start_date, date(2026, 4, 14))
-        self.assertEqual(candidates[1].end_date, date(2026, 4, 16))
+        self.assertEqual(candidates[1].end_date, date(2026, 4, 15))
         self.assertEqual([event.event_id for event in upcoming], ["timed"])
         self.assertEqual([event.event_id for event in daily], ["timed"])
         for call in service.events().calls[:2]:
             self.assertEqual(call["timeMin"], "2026-04-15T00:00:00+09:00")
             self.assertEqual(call["timeMax"], "2026-04-17T00:00:00+09:00")
+
+    def test_get_trip_candidates_excludes_event_ending_next_midnight(self):
+        day = date(2026, 4, 15)
+        service = _FakeService({"calendar-a": {"items": [
+            {"id": "all-day", "start": {"date": "2026-04-15"},
+             "end": {"date": "2026-04-18"}},
+            {"id": "until-midnight", "location": "가상도시 OO",
+             "start": {"dateTime": "2026-04-15T18:00:00+09:00"},
+             "end": {"dateTime": "2026-04-16T00:00:00+09:00"}},
+        ]}})
+
+        with self._calendar_context("calendar-a", service):
+            candidates = calendar_service.get_trip_candidates(day)
+
+        self.assertEqual([event.event_id for event in candidates], ["all-day"])
 
     def test_calendar_request_retries_transient_failures_then_succeeds(self):
         class RetryRequest:

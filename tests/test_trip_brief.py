@@ -65,6 +65,42 @@ class TripBriefTests(unittest.TestCase):
         self.assertEqual(event.end_date, END)
         self.assertEqual(_normalize_trip_candidate(raw).end_date, START)
 
+    def test_timed_event_ending_next_midnight_is_single_day(self):
+        for start, end in (
+            ("2026-12-05T18:00:00+09:00", "2026-12-06T00:00:00+09:00"),
+            ("2026-12-05T09:00:00Z", "2026-12-05T15:00:00Z"),
+            ("2026-12-05T00:00:00+09:00", "2026-12-06T00:00:00+09:00"),
+        ):
+            with self.subTest(start=start, end=end):
+                self.assertIsNone(_normalize_trip_candidate({
+                    "id": "fake-midnight",
+                    "location": "가상도시 OO",
+                    "start": {"dateTime": start},
+                    "end": {"dateTime": end},
+                }))
+
+    def test_timed_multi_day_ending_midnight_drops_last_day(self):
+        event = _normalize_trip_candidate({
+            "id": "fake-multi-day",
+            "start": {"dateTime": "2026-12-05T10:00+09:00"},
+            "end": {"dateTime": "2026-12-07T00:00+09:00"},
+        })
+        self.assertIsInstance(event, TripEvent)
+        self.assertEqual(event.start_date, START)
+        self.assertEqual(event.end_date, date(2026, 12, 6))
+        self.assertFalse(event.all_day)
+
+    def test_timed_event_ending_after_midnight_stays_multi_day(self):
+        for end_time in ("00:01:00", "00:00:30", "00:00:00.000001"):
+            with self.subTest(end_time=end_time):
+                event = _normalize_trip_candidate({
+                    "id": "fake-after-midnight",
+                    "start": {"dateTime": "2026-12-05T10:00+09:00"},
+                    "end": {"dateTime": f"2026-12-06T{end_time}+09:00"},
+                })
+                self.assertIsInstance(event, TripEvent)
+                self.assertEqual(event.end_date, date(2026, 12, 6))
+
     def test_trip_request_packing_and_daily_shape(self):
         packing = {
             "version": 1, "kind": "trip", "start_date": "2026-12-05",

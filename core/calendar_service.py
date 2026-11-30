@@ -128,9 +128,13 @@ def _normalize_trip_candidate(item: dict[str, Any]) -> TripEvent | None:
     else:
         start_time = _parse_event_start_time(start)
         end_time = _parse_event_start_time(end)
-        if start_time is None or end_time is None or end_time.date() <= start_time.date():
+        if start_time is None or end_time is None:
             return None
         start_date, end_date = start_time.date(), end_time.date()
+        if end_time.time() == time.min:
+            end_date -= timedelta(days=1)
+        if end_date <= start_date:
+            return None
 
     return TripEvent(
         summary=str(item.get("summary") or "").strip(),
