@@ -8,6 +8,18 @@ from shared.config.runtime_config import get_enabled_channels, load_settings, va
 
 
 class RuntimeConfigTests(unittest.TestCase):
+    def test_commute_defaults_are_disabled_with_string_times(self):
+        commute = load_settings()["commute"]
+        self.assertIn(commute["enabled"], (False, "false"))
+        self.assertEqual(commute["leave"], "08:20")
+        self.assertEqual(commute["return"], "19:00")
+
+        with patch.dict("sys.modules", {"yaml": None}):
+            fallback = load_settings()["commute"]
+        self.assertEqual(fallback["enabled"], "false")
+        self.assertEqual(fallback["leave"], "08:20")
+        self.assertEqual(fallback["return"], "19:00")
+
     def test_prep_profiles_load_with_stage_lists(self):
         profiles = load_settings()["prep_profiles"]
         self.assertEqual(set(profiles), {"formal", "semi_formal", "casual", "travel", "sports"})

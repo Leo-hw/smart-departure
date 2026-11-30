@@ -25,6 +25,12 @@ daily_brief:
   morning_time: "08:00"
   home_city: "Seoul,KR"
 
+commute:
+  enabled: false
+  weekdays: [mon, tue, wed, thu, fri]
+  leave: "08:20"
+  return: "19:00"
+
 prep_profiles:
   formal:
     keywords: ["면접", "인터뷰", "결혼식", "웨딩", "장례", "발표", "프레젠테이션", "비즈니스 미팅"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import time as clock
@@ -23,11 +24,47 @@ def outfit_enabled() -> bool:
     return bool(os.environ.get("OUTFIT_BRIEF_CMD", "").strip())
 
 
+def commute_window(day: date, settings: dict[str, Any]) -> tuple[datetime, datetime] | None:
+    commute = settings.get("commute")
+    if not isinstance(commute, dict):
+        return None
+    enabled = commute.get("enabled")
+    if enabled is not True and not (
+        isinstance(enabled, str) and enabled in {"true", "yes", "on", "1"}
+    ):
+        return None
+    if not os.environ.get("WORK_ADDRESS", "").strip():
+        return None
+
+    weekday_names = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+    raw_weekdays = commute.get("weekdays")
+    if not isinstance(raw_weekdays, list):
+        return None
+    weekdays = {str(value).strip().lower() for value in raw_weekdays}
+    if not weekdays.issubset(weekday_names) or weekday_names[day.weekday()] not in weekdays:
+        return None
+
+    leave, return_time = commute.get("leave"), commute.get("return")
+    if not all(
+        isinstance(value, str) and re.fullmatch(r"[0-9]{2}:[0-9]{2}", value)
+        for value in (leave, return_time)
+    ):
+        return None
+    try:
+        start = datetime.combine(day, time.fromisoformat(leave), tzinfo=KST)
+        end = datetime.combine(day, time.fromisoformat(return_time), tzinfo=KST)
+    except ValueError:
+        return None
+    return (start, end) if start < end else None
+
+
 def day_request(
     day: date,
     events: Iterable[CalendarEvent],
     plans: Iterable[SchedulePlan],
     settings: dict[str, Any],
+    *,
+    include_commute: bool = False,
 ) -> dict[str, Any]:
     ordered = sorted(events, key=lambda event: event.start_time)
     by_id = {plan.event_id: plan for plan in plans}
@@ -45,6 +82,14 @@ def day_request(
             window_end = window_start + timedelta(hours=1)
     else:
         window_start, window_end = day_start, day_start + timedelta(days=1)
+    commute = commute_window(day, settings) if include_commute else None
+    if commute is not None:
+        leave, return_time = commute
+        if ordered:
+            window_start = min(window_start, leave)
+            window_end = max(window_end, return_time)
+        else:
+            window_start, window_end = commute
     return {
         "version": 1,
         "kind": "day",
@@ -107,7 +152,7 @@ def prepare_alert_extras(
         if alert.event_id == first_id:
             if not brief_target(alert, first_id):
                 continue
-            request = day_request(day, ordered_events, all_plans, settings)
+            request = day_request(day, ordered_events, all_plans, settings, include_commute=True)
             full_brief = True
         else:
             event = by_id.get(alert.event_id) or CalendarEvent(

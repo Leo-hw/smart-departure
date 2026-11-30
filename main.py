@@ -89,7 +89,7 @@ def main() -> int:
                         pending_briefs, _ = filter_pending_decisions([candidate], settings=settings)
                         if pending_briefs:
                             text, _, reason = call_day_brief(
-                                day_request(now.date(), [], [], settings)
+                                day_request(now.date(), [], [], settings, include_commute=True)
                             )
                             if reason:
                                 outfit_skips.append(reason)

@@ -133,6 +133,7 @@ transport: driving
 | `TELEGRAM_BOT_TOKEN` | 텔레그램 봇 토큰 |
 | `TELEGRAM_CHAT_ID` | 알림 수신 채팅 ID |
 | `HOME_ADDRESS` | 집 주소 (settings.yaml 오버라이드) |
+| `WORK_ADDRESS` | 선택값. `commute.enabled`가 켜졌을 때 출근 구간의 적용 여부를 판단하는 데만 사용 |
 
 ---
 
