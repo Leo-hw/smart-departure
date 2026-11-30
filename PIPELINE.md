@@ -95,6 +95,14 @@
 | T-031 | dedup 저장 상태 회귀 검사 | Codex | DEV_DONE | - |
 | T-032 | 알림 채널 설정 오류를 명확히 처리 | Codex | DEV_DONE | - |
 | T-033 | 운영 문서의 오래된 배포 설명 정정 | Codex | DEV_DONE | - |
+| T-026-1 | [후속 QA-FAIL] 여행 일정의 잘못된 날짜 입력 격리 | - | READY | T-026 |
+| T-027-1 | [후속 QA-FAIL] Maps 캐시의 잘못된 이동 시간 무시 | - | READY | T-027 |
+| T-028-1 | [후속 QA-FAIL] 손상된 일정 스냅샷 복구 | - | READY | T-028 |
+| T-029-1 | [후속 QA-FAIL] Telegram 2xx 응답의 실패 판정 | - | READY | T-029 |
+| T-030-1 | [후속 DEPLOY-WAIT] 아침·짐 브리프의 잘못된 시각 설정 처리 | - | READY | T-030 |
+| T-031-1 | [후속 DEPLOY-WAIT] dedup 저장 상태 회귀 검사 | - | READY | T-031 |
+| T-032-1 | [후속 DEPLOY-WAIT] 알림 채널 설정 오류를 명확히 처리 | - | READY | T-032 |
+| T-033-1 | [후속 DEPLOY-WAIT] 운영 문서의 오래된 배포 설명 정정 | - | READY | T-033 |
 <!-- QUEUE:END -->
 
 ---
