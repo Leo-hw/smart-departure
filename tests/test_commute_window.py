@@ -195,6 +195,7 @@ class CommuteWindowTests(unittest.TestCase):
             tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tempdir,
             patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": "fake"}),
             patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"),
+            patch("core.dedup._current_time_kst", return_value=NOW),
             patch("core.notifier._send_channel", side_effect=fake_send) as send,
             patch.object(entrypoint, "load_dotenv_file"),
             patch.object(entrypoint, "load_settings", return_value=self.settings),

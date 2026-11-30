@@ -145,7 +145,9 @@ class DailyBriefTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tempdir, patch.dict(os.environ, {
             "OUTFIT_BRIEF_CMD": COMMAND, "FAKE_BRIEF_MODE": "ok",
-        }), patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"), patch.object(
+        }), patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"), patch(
+            "core.dedup._current_time_kst", return_value=NOW
+        ), patch.object(
             entrypoint, "load_dotenv_file"
         ), patch.object(entrypoint, "load_settings", return_value=self.settings), patch.object(
             entrypoint, "validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "fake"}
