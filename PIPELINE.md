@@ -99,7 +99,7 @@
 | T-024-5 | [후속 DEPLOY-WAIT] 하루 브리프 2단계: 출근 기본값 | - | DONE | T-024-2 / 11/30 총괄이 main을 합치고 출근일 아침 브리프(T-024-1)와 겹친 테스트 전제를 고쳐 main 반영 |
 | T-026 | 여행 일정의 잘못된 날짜 입력 격리 | Codex | DONE | T-025 |
 | T-027 | Maps 캐시의 잘못된 이동 시간 무시 | Codex | DONE | - |
-| T-028 | 손상된 일정 스냅샷 복구 | Codex | DEV_DONE | - |
+| T-028 | 손상된 일정 스냅샷 복구 | Codex | DONE | - |
 | T-029 | Telegram 2xx 응답의 실패 판정 | Codex | READY | - |
 | T-030 | 아침·짐 브리프의 잘못된 시각 설정 처리 | Codex | DONE | T-025 |
 | T-031 | dedup 저장 상태 회귀 검사 | Codex | DONE | - |
