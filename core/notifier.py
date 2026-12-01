@@ -331,10 +331,23 @@ def _post_json(
         with urllib.request.urlopen(request, timeout=10) as response:
             status_code = getattr(response, "status", 200)
             if 200 <= status_code < 300:
+                error = None
+                if channel == "telegram":
+                    try:
+                        body = json.loads(response.read().decode("utf-8"))
+                    except (ValueError, RecursionError):
+                        error = "Telegram returned an invalid response"
+                    else:
+                        ok = body.get("ok") if isinstance(body, dict) else None
+                        if ok is False:
+                            error = "Telegram rejected the message"
+                        elif ok is not True:
+                            error = "Telegram returned an invalid response"
                 return NotificationDelivery(
                     channel=channel,
                     event_id=event_id,
-                    success=True,
+                    success=error is None,
+                    error=error,
                     dedup_key=dedup_key,
                 )
             return NotificationDelivery(

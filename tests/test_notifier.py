@@ -23,8 +23,14 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 class _FakeResponse:
-    def __init__(self, status: int = 204):
+    def __init__(self, status: int = 204, body: bytes = b""):
         self.status = status
+        self.body = body
+
+    def read(self) -> bytes:
+        if self.status == 204:
+            raise AssertionError("HTTP 204 response body must not be read")
+        return self.body
 
     def __enter__(self):
         return self
@@ -256,6 +262,8 @@ class NotifierTests(unittest.TestCase):
 
         def fake_urlopen(request, timeout=10):
             requests.append(request)
+            if request.full_url.startswith("https://api.telegram.org/"):
+                return _FakeResponse(status=200, body=b'{"ok":true}')
             return _FakeResponse()
 
         env_patch = {
@@ -295,7 +303,7 @@ class NotifierTests(unittest.TestCase):
         def fake_urlopen(request, timeout=10):
             if "discord" in request.full_url:
                 raise OSError("network issue")
-            return _FakeResponse(status=200)
+            return _FakeResponse(status=200, body=b'{"ok":true}')
 
         env_patch = {
             "DISCORD_WEBHOOK_URL": "https://discord.test/webhook",
@@ -311,6 +319,57 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(len(deliveries), 2)
         self.assertFalse(deliveries[0].success)
         self.assertTrue(deliveries[1].success)
+
+    def test_telegram_rejection_does_not_prevent_discord_delivery(self):
+        settings = {"notification": {"enabled_channels": ["telegram", "discord"]}}
+        env_patch = {
+            "DISCORD_WEBHOOK_URL": "https://discord.test/webhook",
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "TELEGRAM_CHAT_ID": "synthetic-chat",
+        }
+        responses = [
+            _FakeResponse(status=200, body=b'{"ok":false,"description":"SYNTHETIC_BODY_MARKER"}'),
+            _FakeResponse(),
+        ]
+        with patch.dict(os.environ, env_patch), patch(
+            "core.notifier.urllib.request.urlopen", side_effect=responses
+        ) as urlopen:
+            telegram, discord = send_notifications([self.decision], settings=settings)
+
+        self.assertEqual(
+            [call.args[0].full_url for call in urlopen.call_args_list],
+            [
+                "https://api.telegram.org/botsynthetic-token/sendMessage",
+                "https://discord.test/webhook",
+            ],
+        )
+        self.assertEqual(telegram.channel, "telegram")
+        self.assertEqual(telegram.event_id, "event-1")
+        self.assertEqual(telegram.dedup_key, "event-1")
+        self.assertFalse(telegram.success)
+        self.assertEqual(telegram.error, "Telegram rejected the message")
+        self.assertEqual(discord.channel, "discord")
+        self.assertTrue(discord.success)
+
+    def test_telegram_invalid_success_response_returns_safe_failure(self):
+        settings = {"notification": {"enabled_channels": ["telegram"]}}
+        env_patch = {
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "TELEGRAM_CHAT_ID": "synthetic-chat",
+        }
+        for body in (b"", b'{"SYNTHETIC_BODY_MARKER"', b"\xff", b"[]", b"{}",
+                     b'{"ok":1}', b'{"ok":"true"}'):
+            with self.subTest(body=body), patch.dict(os.environ, env_patch), patch(
+                "core.notifier.urllib.request.urlopen",
+                return_value=_FakeResponse(status=200, body=body),
+            ):
+                (delivery,) = send_notifications([self.decision], settings=settings)
+
+                self.assertEqual(delivery.channel, "telegram")
+                self.assertEqual(delivery.event_id, "event-1")
+                self.assertEqual(delivery.dedup_key, "event-1")
+                self.assertFalse(delivery.success)
+                self.assertEqual(delivery.error, "Telegram returned an invalid response")
 
     def test_send_notifications_reports_unsupported_channel(self):
         settings = {

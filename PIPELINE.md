@@ -100,7 +100,7 @@
 | T-026 | 여행 일정의 잘못된 날짜 입력 격리 | Codex | DONE | T-025 |
 | T-027 | Maps 캐시의 잘못된 이동 시간 무시 | Codex | DONE | - |
 | T-028 | 손상된 일정 스냅샷 복구 | Codex | DONE | - |
-| T-029 | Telegram 2xx 응답의 실패 판정 | Codex | READY | - |
+| T-029 | Telegram 2xx 응답의 실패 판정 | Codex | DEV_DONE | - |
 | T-030 | 아침·짐 브리프의 잘못된 시각 설정 처리 | Codex | DONE | T-025 |
 | T-031 | dedup 저장 상태 회귀 검사 | Codex | DONE | - |
 | T-032 | 알림 채널 설정 오류를 명확히 처리 | Codex | DONE | - |
