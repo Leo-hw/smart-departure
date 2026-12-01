@@ -300,8 +300,21 @@ def _normalize_event(item: dict[str, Any], include_unlocated: bool = False) -> C
         return None
 
     start = item.get("start") or {}
-    start_time = _parse_event_start_time(start)
-    if start_time is None:
+    end = item.get("end") or {}
+    raw_start = start.get("dateTime")
+    if not isinstance(raw_start, str) or not raw_start:
+        return None
+    if "dateTime" in end:
+        raw_end = end["dateTime"]
+        if not isinstance(raw_end, str) or not raw_end:
+            return None
+
+    try:
+        start_time = _parse_event_start_time(start)
+        if start_time is None:
+            return None
+        end_time = _parse_event_end_time(end, start_time)
+    except (TypeError, ValueError, OverflowError):
         return None
 
     summary = str(item.get("summary", "")).strip()
@@ -318,7 +331,7 @@ def _normalize_event(item: dict[str, Any], include_unlocated: bool = False) -> C
         event_id=event_id,
         transport_override=transport_override,
         occasion_override=occasion_override,
-        end_time=_parse_event_end_time(item.get("end") or {}, start_time),
+        end_time=end_time,
     )
 
 

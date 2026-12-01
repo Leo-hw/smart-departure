@@ -3,8 +3,8 @@ from __future__ import annotations
 import io
 import json
 import unittest
-from contextlib import redirect_stderr
-from datetime import date, datetime
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -168,6 +168,73 @@ class CalendarServiceTests(unittest.TestCase):
         self.assertEqual(events[1].location, "")
         self.assertEqual(service.events().calls[0]["timeMin"], "2026-04-15T00:00:00+09:00")
         self.assertEqual(service.events().calls[0]["timeMax"], "2026-04-16T00:00:00+09:00")
+
+    def test_invalid_timed_event_dates_do_not_hide_valid_events(self):
+        day = date(2026, 4, 15)
+        calendar_id = "fake-calendar-id"
+        valid = {
+            "id": "fake-shared-id",
+            "summary": "Fake valid summary",
+            "location": "Fake valid location",
+            "start": {"dateTime": "2026-04-15T01:00:00Z"},
+            "end": {"dateTime": "2026-04-15T01:30:00Z"},
+        }
+        other = {
+            **valid,
+            "id": "fake-other-id",
+            "start": {"dateTime": "2026-04-15T02:00:00Z"},
+            "end": {"dateTime": "2026-04-15T02:30:00Z"},
+        }
+        cases = [
+            (field, value)
+            for field in ("start", "end")
+            for value in ("fake-invalid-date", "", None, 20260415)
+        ]
+        cases.append(("end", "9999-12-31T23:00:00Z"))
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                invalid = {
+                    **valid,
+                    "summary": "Fake invalid summary",
+                    "location": "Fake invalid location",
+                    field: {"dateTime": value},
+                }
+                service = _FakeService({calendar_id: {"items": [invalid, valid, other]}})
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    self._calendar_context(calendar_id, service),
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    upcoming = calendar_service.get_upcoming_events()
+                    daily = calendar_service.get_day_events(day)
+
+                for events in (upcoming, daily):
+                    self.assertEqual(
+                        [
+                            (event.event_id, event.start_time.isoformat(), event.end_time.isoformat())
+                            for event in events
+                        ],
+                        [
+                            ("fake-shared-id", "2026-04-15T10:00:00+09:00", "2026-04-15T10:30:00+09:00"),
+                            ("fake-other-id", "2026-04-15T11:00:00+09:00", "2026-04-15T11:30:00+09:00"),
+                        ],
+                    )
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue(), "")
+
+    def test_get_day_events_defaults_equal_and_earlier_end_times(self):
+        start = {"dateTime": "2026-04-15T01:00:00Z"}
+        service = _FakeService({"calendar-a": {"items": [
+            {"id": "fake-equal", "start": start, "end": start},
+            {"id": "fake-earlier", "start": start, "end": {"dateTime": "2026-04-15T00:30:00Z"}},
+        ]}})
+        with self._calendar_context("calendar-a", service):
+            events = calendar_service.get_day_events(date(2026, 4, 15))
+
+        self.assertEqual([event.event_id for event in events], ["fake-equal", "fake-earlier"])
+        for event in events:
+            self.assertEqual(event.end_time, event.start_time + timedelta(hours=1))
 
     def test_get_trip_candidates_includes_all_day_and_ongoing_events(self):
         all_day = {
