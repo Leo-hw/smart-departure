@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +15,9 @@ from zoneinfo import ZoneInfo
 
 import main as entrypoint
 from core.calendar_service import CalendarEvent
-from core.daily_brief import call_day_brief, day_request, morning_is_due, prepare_alert_extras
+from core.daily_brief import (
+    call_day_brief, day_request, morning_is_due, prepare_alert_extras, segment_weather_line,
+)
 from core.notifier import NotificationDelivery, format_scheduled_alert_message, send_notifications
 from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
 
@@ -130,6 +134,58 @@ class DailyBriefTests(unittest.TestCase):
         self.assertNotIn(alerts[0].dedup_key, extras)
         self.assertIn("가짜 날씨", extras[alerts[1].dedup_key])
         self.assertEqual(extras[alerts[2].dedup_key], "🌤️ 이 일정 시간대 체감 9~15°C")
+
+    def test_invalid_feels_like_values_use_first_nonblank_text_line(self):
+        first_line = "가짜 날씨"
+        text = f"\n  \n  {first_line}  \n가짜 둘째 줄"
+        long_line = first_line + " " + "x" * 180
+        long_text = f"\n  \n  {long_line}  \n가짜 둘째 줄"
+        valid_summary = {"feels_min": 9, "feels_max": 15}
+        invalid_values = (True, False, float("nan"), float("inf"), float("-inf"), None, "9")
+        for field in valid_summary:
+            for value in invalid_values:
+                with self.subTest(field=field, value=value):
+                    summary = {**valid_summary, field: value}
+                    self.assertEqual(segment_weather_line(text, summary), first_line)
+                    self.assertEqual(segment_weather_line(long_text, summary), long_line[:180])
+            with self.subTest(missing=field):
+                summary = valid_summary.copy()
+                del summary[field]
+                self.assertEqual(segment_weather_line(text, summary), first_line)
+
+    def test_segment_weather_line_formats_negative_fraction_and_zero(self):
+        self.assertEqual(
+            segment_weather_line("가짜 날씨", {"feels_min": -2.5, "feels_max": 0}),
+            "🌤️ 이 일정 시간대 체감 -2.5~0°C",
+        )
+
+    def test_later_prep_uses_fallback_from_successful_cli_with_invalid_temperature(self):
+        first = CalendarEvent("가상 첫 일정", "가상 장소 A", NOW.replace(hour=16), "a")
+        later = CalendarEvent("가상 후속 일정", "가상 장소 B", NOW.replace(hour=19), "b")
+        first_plan, later_plan = make_plan(first, 20), make_plan(later, 30, label="준비 시작")
+        stage = later_plan.stages[0]
+        alert = ScheduledAlert("prep", stage.alert_time, later_plan, stage_id=stage.stage_id,
+                               stage_label=stage.label)
+        stdout = json.dumps({
+            "version": 1,
+            "ok": True,
+            "text": "\n  \n  가짜 대체 문구  \n가짜 stdout 확인용 둘째 줄",
+            "summary": {"feels_min": 9, "feels_max": float("inf")},
+        }, ensure_ascii=False)
+        result = subprocess.CompletedProcess(
+            ["fake-brief"], 0, stdout=stdout, stderr="가짜 stderr 확인용 문구",
+        )
+        output = io.StringIO()
+        with patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": "fake-brief"}), patch(
+            "core.daily_brief.subprocess.run", return_value=result
+        ) as run, self.assertNoLogs(level="DEBUG"), redirect_stdout(output), redirect_stderr(output):
+            extras, failures = prepare_alert_extras(
+                [alert], [first, later], [first_plan, later_plan], self.settings, NOW.date()
+            )
+        run.assert_called_once()
+        self.assertEqual(extras, {alert.dedup_key: "가짜 대체 문구"})
+        self.assertEqual(failures, [])
+        self.assertEqual(output.getvalue(), "")
 
     def test_disabled_command_does_not_invoke_cli(self):
         with patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": ""}), patch(

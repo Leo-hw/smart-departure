@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shlex
@@ -308,7 +309,11 @@ def segment_weather_line(text: str, summary: dict[str, Any] | None) -> str:
     """Use the compact response summary when possible, otherwise one text line."""
     if summary:
         low, high = summary.get("feels_min"), summary.get("feels_max")
-        if isinstance(low, (int, float)) and isinstance(high, (int, float)):
+        if all(
+            not isinstance(value, bool)
+            and (isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)))
+            for value in (low, high)
+        ):
             return f"🌤️ 이 일정 시간대 체감 {low:g}~{high:g}°C"
     first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     return first_line[:180]
