@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from core.departure_engine import DepartureDecision
 from core.notifier import (
+    PlainTextAlert,
     format_departure_message,
     format_scheduled_alert_message,
     send_failure_notification,
@@ -290,6 +291,81 @@ class NotifierTests(unittest.TestCase):
         telegram_payload = json.loads(telegram_request.data.decode("utf-8"))
         self.assertEqual(discord_payload["username"], "smart-departure")
         self.assertEqual(telegram_payload["chat_id"], "chat-id")
+
+    def _send_plain_text_alert(self, alert, channels, extra=None):
+        settings = {"notification": {"enabled_channels": channels}}
+        env_patch = {
+            "DISCORD_WEBHOOK_URL": "https://discord.test/webhook",
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "TELEGRAM_CHAT_ID": "synthetic-chat",
+        }
+        responses = {
+            "discord": _FakeResponse(),
+            "telegram": _FakeResponse(status=200, body=b'{"ok":true}'),
+        }
+        with patch.dict(os.environ, env_patch), patch(
+            "core.notifier.urllib.request.urlopen",
+            side_effect=[responses[channel] for channel in channels],
+        ) as urlopen:
+            deliveries = send_notifications(
+                [alert], settings=settings,
+                extras={alert.dedup_key: extra} if extra is not None else None,
+            )
+
+        self.assertEqual(urlopen.call_count, len(channels))
+        self.assertEqual([delivery.channel for delivery in deliveries], channels)
+        for delivery in deliveries:
+            self.assertTrue(delivery.success)
+            self.assertEqual(delivery.event_id, alert.event_id)
+            self.assertEqual(delivery.dedup_key, alert.dedup_key)
+        return [json.loads(call.args[0].data) for call in urlopen.call_args_list]
+
+    def test_discord_complete_message_length_boundary(self):
+        base = "가" * 1990
+        for total_length in (1999, 2000, 2001):
+            with self.subTest(total_length=total_length):
+                extra = "나" * (total_length - len(base) - 2)
+                alert = PlainTextAlert(
+                    f"event-total-{total_length}", f"key-total-{total_length}",
+                    self.decision.event.start_time, base,
+                )
+                (discord,) = self._send_plain_text_alert(alert, ["discord"], extra)
+                self.assertEqual(discord["content"], (base + "\n\n" + extra)[:2000])
+
+    def test_discord_adds_separator_only_when_extra_character_fits(self):
+        extra = "나" * 100
+        for base_length in (1997, 1998, 1999, 2000):
+            with self.subTest(base_length=base_length):
+                base = "가" * base_length
+                alert = PlainTextAlert(
+                    f"event-base-{base_length}", f"key-base-{base_length}",
+                    self.decision.event.start_time, base,
+                )
+                (discord,) = self._send_plain_text_alert(alert, ["discord"], extra)
+                expected = base + "\n\n" + extra[0] if base_length == 1997 else base
+                self.assertEqual(discord["content"], expected)
+
+    def test_discord_truncates_oversized_base_in_one_request(self):
+        base = "가" * 1999 + "나다"
+        alert = PlainTextAlert(
+            "event-oversized", "key-oversized", self.decision.event.start_time, base,
+        )
+        (discord,) = self._send_plain_text_alert(alert, ["discord"])
+        self.assertEqual(discord["content"], base[:2000])
+
+    def test_telegram_preserves_full_message_with_discord_enabled(self):
+        base = "가짜 알림"
+        extra = "가짜 코디 문구 " * 250
+        alert = PlainTextAlert(
+            "event-multichannel", "key-multichannel", self.decision.event.start_time, base,
+        )
+        full_message = base + "\n\n" + extra
+        discord, telegram = self._send_plain_text_alert(alert, ["discord", "telegram"], extra)
+        (telegram_only,) = self._send_plain_text_alert(alert, ["telegram"], extra)
+
+        self.assertEqual(discord["content"], full_message[:2000])
+        self.assertEqual(telegram["text"], full_message)
+        self.assertEqual(telegram_only["text"], full_message)
 
     def test_send_notifications_continues_when_one_channel_fails(self):
         settings = {

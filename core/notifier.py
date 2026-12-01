@@ -22,6 +22,8 @@ CHANNEL_LABELS = {
     "telegram": "Telegram",
 }
 
+DISCORD_CONTENT_LIMIT = 2000
+
 TRANSPORT_LABELS = {
     "transit": "대중교통",
     "driving": "자동차",
@@ -66,13 +68,14 @@ def send_notifications(
         else:
             message = format_departure_message(decision)
         extra = (extras or {}).get(_extract_dedup_key(decision))
-        if extra:
-            if "discord" in enabled_channels:
-                extra = extra[:max(0, 2000 - len(message) - 2)]
-        if extra:
-            message += "\n\n" + extra
+        separator = "\n\n"
         for channel in enabled_channels:
-            deliveries.append(_send_channel(channel, decision, message, runtime_settings))
+            channel_extra = extra
+            if channel == "discord" and channel_extra:
+                remaining = DISCORD_CONTENT_LIMIT - len(message) - len(separator)
+                channel_extra = channel_extra[:max(0, remaining)]
+            channel_message = message + separator + channel_extra if channel_extra else message
+            deliveries.append(_send_channel(channel, decision, channel_message, runtime_settings))
     return deliveries
 
 
@@ -266,7 +269,7 @@ def _send_discord(
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
     username = str(settings.get("notification", {}).get("discord", {}).get("username", "smart-departure"))
     payload = {
-        "content": message,
+        "content": message[:DISCORD_CONTENT_LIMIT],
         "username": username,
     }
     return _post_json(
