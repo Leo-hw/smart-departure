@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
@@ -13,6 +13,91 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 class DepartureEngineTests(unittest.TestCase):
+    regression_settings = {
+        "user": {"home_address": "Test origin", "default_transport": "transit"},
+        "transport": {"transit": {"buffer_minutes": 10}},
+        "schedule": {"alert_window_minutes": 10},
+    }
+    regression_event = CalendarEvent(
+        summary="Test event A",
+        location="Test destination A",
+        start_time=datetime(2026, 4, 16, 15, 0, tzinfo=KST),
+        event_id="test-event-a",
+    )
+
+    def test_build_departure_decisions_includes_both_alert_window_boundaries(self):
+        cases = (
+            (datetime(2026, 4, 16, 14, 4, 59, tzinfo=KST), False),
+            (datetime(2026, 4, 16, 14, 5, tzinfo=KST), True),
+            (datetime(2026, 4, 16, 14, 25, tzinfo=KST), True),
+            (datetime(2026, 4, 16, 14, 25, 1, tzinfo=KST), False),
+        )
+        with patch.object(
+            departure_engine, "load_settings", return_value=self.regression_settings
+        ), patch.object(
+            departure_engine,
+            "get_travel_time",
+            return_value=TravelResult(duration_minutes=35, is_estimated=False, provider="google"),
+        ):
+            for now, should_alert in cases:
+                with self.subTest(now=now):
+                    decision, = departure_engine.build_departure_decisions(
+                        [self.regression_event], now=now
+                    )
+                    self.assertEqual(decision.should_alert, should_alert)
+
+    def test_build_departure_decisions_interprets_now_in_kst(self):
+        now_values = (
+            datetime(2026, 4, 16, 14, 5, tzinfo=KST),
+            datetime(2026, 4, 16, 5, 5, tzinfo=timezone.utc),
+            datetime(2026, 4, 16, 14, 5),
+        )
+        expected_departure = datetime(2026, 4, 16, 14, 15, tzinfo=KST)
+        with patch.object(
+            departure_engine, "load_settings", return_value=self.regression_settings
+        ), patch.object(
+            departure_engine,
+            "get_travel_time",
+            return_value=TravelResult(duration_minutes=35, is_estimated=False, provider="google"),
+        ):
+            for now in now_values:
+                with self.subTest(now=now):
+                    decision, = departure_engine.build_departure_decisions(
+                        [self.regression_event], now=now
+                    )
+                    self.assertEqual(decision.departure_time, expected_departure)
+                    self.assertTrue(decision.should_alert)
+
+    def test_build_departure_decisions_sorts_by_departure_time(self):
+        later_event = CalendarEvent(
+            summary="Test event B",
+            location="Test destination B",
+            start_time=datetime(2026, 4, 16, 15, 10, tzinfo=KST),
+            event_id="test-event-b",
+        )
+        durations = {self.regression_event.location: 20, later_event.location: 45}
+
+        def travel_result(origin, destination, transport_mode):
+            return TravelResult(
+                duration_minutes=durations[destination], is_estimated=False, provider="google"
+            )
+
+        with patch.object(
+            departure_engine, "load_settings", return_value=self.regression_settings
+        ), patch.object(departure_engine, "get_travel_time", side_effect=travel_result):
+            decisions = departure_engine.build_departure_decisions(
+                [self.regression_event, later_event],
+                now=datetime(2026, 4, 16, 14, 15, tzinfo=KST),
+            )
+
+        self.assertEqual(
+            [(decision.event.event_id, decision.departure_time) for decision in decisions],
+            [
+                ("test-event-b", datetime(2026, 4, 16, 14, 15, tzinfo=KST)),
+                ("test-event-a", datetime(2026, 4, 16, 14, 30, tzinfo=KST)),
+            ],
+        )
+
     def test_build_departure_decisions_uses_default_transport_and_buffer(self):
         event = CalendarEvent(
             summary="Client meeting",
