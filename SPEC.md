@@ -151,7 +151,17 @@ transport: driving
 
 ## 9. 구현 단계
 
-### Phase 1 — MVP
+### 현재 운영
+
+- begonia 폰의 systemd 사용자 타이머가 `main.py`를 5분마다 실행한다. GitHub Actions는 `workflow_dispatch`를 통한 수동 실행만 지원한다.
+- `shared/config/settings.yaml`의 `notification.enabled_channels`에서 Discord 웹훅(`discord`)과 Telegram(`telegram`) 중 하나 또는 둘 다 선택할 수 있다. `main()`이 설정을 전달하고 `send_notifications()`가 활성 채널마다 알림을 전송한다.
+- 대중교통 경로는 Google Routes를 사용한다. T-016 카카오 대중교통 전환은 보류 중이다. 현재 운영 단계와 티켓 상태는 [PIPELINE.md](./PIPELINE.md)를 기준으로 한다.
+
+### 초기 구현 계획 이력
+
+아래 Phase 1~3의 티켓 번호와 설명은 초기 계획 당시의 기록이다.
+
+#### Phase 1 — MVP
 - T-001: 프로젝트 기반 세팅 (Railway + 환경변수 + main.py 뼈대)
 - T-002: Google Calendar 연동 (장소 있는 일정 조회)
 - T-003: Google Maps 대중교통 이동 시간 계산
@@ -159,10 +169,10 @@ transport: driving
 - T-005: 텔레그램 알림 전송
 - T-006: 중복 알림 방지 (dedup)
 
-### Phase 2 — 이동 수단 확장
+#### Phase 2 — 이동 수단 확장
 - T-007: 카카오 Maps 자동차 길찾기 연동
 - T-008: settings.yaml 기반 이동 수단 설정 + 캘린더 오버라이드
 
-### Phase 3 — 품질
+#### Phase 3 — 품질
 - T-009: 단위 테스트
 - T-010: Railway 배포 자동화 + 모니터링
