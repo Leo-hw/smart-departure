@@ -119,7 +119,7 @@
 | T-037 | 설정 루트·섹션 형식 오류 정리 | Codex | READY | T-032 |
 | T-038 | 출발 판단 경계 회귀 검사 | Codex | DONE | - |
 | T-039 | 전송 실패 로그의 원문 오류 차단 | Codex | DONE | - |
-| T-040 | 일일 브리프 README 누락 보충 | Codex | DEV_DONE | - |
+| T-040 | 일일 브리프 README 누락 보충 | Codex | DONE | - |
 | T-041 | 과거 폰 인계서의 완료 항목 명시 | Codex | READY | - |
 | T-042 | SPEC 구현 단계와 현 운영 상태 정합화 | Codex | READY | - |
 | T-043 | Discord 메시지 길이 경계 검사 | Codex | READY | T-029 |
