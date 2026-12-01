@@ -178,6 +178,64 @@ class MapsServiceTests(unittest.TestCase):
         self.assertEqual(result.provider, "google")
         self.assertEqual(result.source, "cache")
 
+    def test_google_nonfinite_api_duration_falls_back(self):
+        for duration in ("NaNs", "Infinitys", "-Infinitys"):
+            for has_cache in (True, False):
+                with self.subTest(duration=duration, has_cache=has_cache):
+                    response = self._routes_response({"routes": [{"duration": duration}]})
+                    self._assert_invalid_api_duration_falls_back(
+                        "transit", "google", "GOOGLE_MAPS_API_KEY", [response],
+                        42 if has_cache else None,
+                    )
+
+    def test_kakao_nonfinite_or_boolean_api_duration_falls_back(self):
+        for duration in (float("nan"), float("inf"), float("-inf"), True, False):
+            for has_cache in (True, False):
+                with self.subTest(duration=duration, has_cache=has_cache):
+                    responses = [
+                        self._json_response({"documents": [{"x": "120.0", "y": "30.0"}]}),
+                        self._json_response({"documents": [{"x": "121.0", "y": "31.0"}]}),
+                        self._json_response({"routes": [{"summary": {"duration": duration}}]}),
+                    ]
+                    self._assert_invalid_api_duration_falls_back(
+                        "driving", "kakao", "KAKAO_REST_API_KEY", responses,
+                        24 if has_cache else None,
+                    )
+
+    def _assert_invalid_api_duration_falls_back(self, mode, provider, api_key, responses, cached_minutes):
+        origin, destination = "Test Origin", "Test Destination"
+        self.cache_path.unlink(missing_ok=True)
+        has_cache = cached_minutes is not None
+        if has_cache:
+            cache_payload = {
+                maps_service._cache_key(origin, destination, mode): {
+                    "duration_minutes": cached_minutes,
+                    "cached_at": (self.fixed_now - timedelta(minutes=1)).isoformat(),
+                }
+            }
+            original_cache = json.dumps(cache_payload).encode("utf-8")
+            self.cache_path.write_bytes(original_cache)
+
+        with self._patch_context(), patch.dict(
+            "os.environ", {api_key: "test-key"}, clear=True
+        ), patch.object(
+            maps_service.urllib.request, "urlopen", side_effect=responses
+        ) as mock_urlopen:
+            result = maps_service.get_travel_time(origin, destination, mode)
+
+        self.assertEqual(mock_urlopen.call_count, len(responses))
+        self.assertEqual(result.provider, provider)
+        self.assertIsNone(result.route_guide)
+        self.assertIs(result.is_estimated, not has_cache)
+        if has_cache:
+            self.assertEqual(result.duration_minutes, cached_minutes)
+            self.assertEqual(result.source, "cache")
+            self.assertEqual(self.cache_path.read_bytes(), original_cache)
+        else:
+            self.assertEqual(result.duration_minutes, 30)
+            self.assertEqual(result.source, "estimate")
+            self.assertFalse(self.cache_path.exists())
+
     def test_invalid_cached_duration_falls_back_to_estimate(self):
         origin = "Test Origin"
         destination = "Test Destination"

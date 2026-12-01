@@ -114,7 +114,7 @@
 | T-032-1 | [후속 DEPLOY-WAIT] 알림 채널 설정 오류를 명확히 처리 | - | DONE | T-032 |
 | T-033-1 | [후속 DEPLOY-WAIT] 운영 문서의 오래된 배포 설명 정정 | - | DONE | T-033 |
 | T-034 | 잘못된 일반 일정 날짜 격리 | Codex | DONE | T-026 |
-| T-035 | 지도 API 비유한 소요 시간 방어 | Codex | READY | T-027 |
+| T-035 | 지도 API 비유한 소요 시간 방어 | Codex | DEV_DONE | T-027 |
 | T-036 | 코디 요약의 비정상 체감 온도 무시 | Codex | READY | - |
 | T-037 | 설정 루트·섹션 형식 오류 정리 | Codex | READY | T-032 |
 | T-038 | 출발 판단 경계 회귀 검사 | Codex | READY | - |

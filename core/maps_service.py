@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.error
 import urllib.parse
@@ -210,7 +211,7 @@ class _GoogleMapsProvider(_BaseProvider):
             seconds = float(duration[:-1])
         except ValueError:
             return None
-        if seconds < 0:
+        if not math.isfinite(seconds) or seconds < 0:
             return None
         guide = _parse_google_transit_guide(route) if transport_mode == "transit" else None
         return int(seconds // 60), guide
@@ -313,7 +314,11 @@ class _KakaoMapsProvider(_BaseProvider):
 
         try:
             duration_seconds = payload["routes"][0]["summary"]["duration"]
-            if not isinstance(duration_seconds, (int, float)) or duration_seconds < 0:
+            if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, (int, float)):
+                return None
+            if isinstance(duration_seconds, float) and not math.isfinite(duration_seconds):
+                return None
+            if duration_seconds < 0:
                 return None
             return int(duration_seconds // 60)
         except (KeyError, IndexError, TypeError):
