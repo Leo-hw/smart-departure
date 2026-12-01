@@ -92,7 +92,9 @@ def _read_fresh_cache(origin: str, destination: str, transport_mode: str) -> Opt
 
     duration = entry.get("duration_minutes")
     cached_at = entry.get("cached_at")
-    if not isinstance(duration, int) or not isinstance(cached_at, str):
+    if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+        return None
+    if not isinstance(cached_at, str):
         return None
 
     try:

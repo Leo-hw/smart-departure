@@ -178,6 +178,40 @@ class MapsServiceTests(unittest.TestCase):
         self.assertEqual(result.provider, "google")
         self.assertEqual(result.source, "cache")
 
+    def test_invalid_cached_duration_falls_back_to_estimate(self):
+        origin = "Test Origin"
+        destination = "Test Destination"
+        environment = {
+            "GOOGLE_MAPS_API_KEY": "test-key",
+            "KAKAO_REST_API_KEY": "test-key",
+        }
+
+        with self._patch_context(), patch.dict(
+            "os.environ", environment, clear=True
+        ), patch.object(
+            maps_service.urllib.request,
+            "urlopen",
+            side_effect=maps_service.urllib.error.URLError("network down"),
+        ):
+            for mode, provider in (("transit", "google"), ("driving", "kakao")):
+                for duration in (0, -1, True, False):
+                    with self.subTest(mode=mode, duration=duration):
+                        cache_payload = {
+                            maps_service._cache_key(origin, destination, mode): {
+                                "duration_minutes": duration,
+                                "cached_at": self.fixed_now.isoformat(),
+                            }
+                        }
+                        self.cache_path.write_text(json.dumps(cache_payload), encoding="utf-8")
+
+                        result = maps_service.get_travel_time(origin, destination, mode)
+
+                        self.assertEqual(result.duration_minutes, 30)
+                        self.assertIs(result.is_estimated, True)
+                        self.assertEqual(result.source, "estimate")
+                        self.assertIsNone(result.route_guide)
+                        self.assertEqual(result.provider, provider)
+
     def test_get_travel_time_returns_default_when_api_and_cache_fail(self):
         stale_cache_payload = {
             "Home|Office|transit": {
