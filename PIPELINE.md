@@ -124,7 +124,7 @@
 | T-042 | SPEC 구현 단계와 현 운영 상태 정합화 | Codex | DONE | - |
 | T-043 | Discord 메시지 길이 경계 검사 | Codex | DONE | T-029 |
 | T-037-1 | [후속 QA-FAIL] 설정 루트·섹션 형식 오류 정리 | - | READY | T-037 |
-| T-040-1 | [후속 QA-FAIL] 일일 브리프 README 누락 보충 | - | READY | T-040 |
+| T-040-1 | [후속 QA-FAIL] 일일 브리프 README 누락 보충 | - | DONE | T-040 **12/02 원 티켓 T-040 닫힘 → 자동으로 닫음** |
 <!-- QUEUE:END -->
 
 ---
