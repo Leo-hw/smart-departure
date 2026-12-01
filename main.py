@@ -182,7 +182,7 @@ def main() -> int:
             if not failure_delivery.success:
                 print(
                     "[smart-departure] failure notification failed: "
-                    f"{failure_delivery.error or 'unknown error'}",
+                    "channel=discord error=send_failed",
                     file=sys.stderr,
                 )
         except Exception as notification_exc:
@@ -230,7 +230,7 @@ def main() -> int:
             print(
                 f"[smart-departure] delivery failed: channel={delivery.channel} "
                 f"event_id={short_id(delivery.event_id)} "
-                f"error={delivery.error or 'unknown error'}",
+                "error=send_failed",
                 file=sys.stderr,
             )
         return 1

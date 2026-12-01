@@ -13,6 +13,7 @@ from core.privacy import short_id
 from core.scheduler import SchedulePlan, ScheduledAlert
 
 KST = ZoneInfo("Asia/Seoul")
+FAKE_WEBHOOK_URL = "https://example.invalid/webhook/fake-token"
 
 
 class MainPrivacyTests(unittest.TestCase):
@@ -40,12 +41,12 @@ class MainPrivacyTests(unittest.TestCase):
             "notification": {"enabled_channels": ["discord"]},
         }
 
-    def test_success_logs_exclude_event_details_and_plaintext_id(self):
+    def test_delivery_failure_logs_only_safe_fields(self):
         delivery = NotificationDelivery(
             channel="discord",
             event_id=self.plan.event_id,
             success=False,
-            error="Discord returned status 403",
+            error=f"{FAKE_WEBHOOK_URL} {self.plan.summary} {self.plan.location}",
             dedup_key=self.alert.dedup_key,
         )
         stdout = io.StringIO()
@@ -70,13 +71,20 @@ class MainPrivacyTests(unittest.TestCase):
             "select_latest_prep_alerts",
             return_value=([self.alert], []),
         ), patch.object(
+            main, "outfit_enabled", return_value=False
+        ), patch.object(
             main, "send_notifications", return_value=[delivery]
         ), patch("sys.stdout", stdout), patch("sys.stderr", stderr):
             result = main.main()
 
         output = stdout.getvalue() + stderr.getvalue()
         self.assertEqual(result, 1)
-        self.assertIn(short_id(self.plan.event_id), output)
+        self.assertIn(
+            "[smart-departure] delivery failed: channel=discord "
+            f"event_id={short_id(self.plan.event_id)} error=send_failed",
+            stderr.getvalue().splitlines(),
+        )
+        self.assertNotIn(FAKE_WEBHOOK_URL, output)
         self.assertNotIn(self.plan.event_id, output)
         self.assertNotIn(self.plan.summary, output)
         self.assertNotIn(self.plan.location, output)
@@ -97,6 +105,41 @@ class MainPrivacyTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertIn("RuntimeError", output)
         self.assertNotIn(sensitive_message, output)
+
+    def test_failed_startup_notification_logs_only_safe_fields(self):
+        sensitive_message = "fake startup exception message"
+        failure_delivery = NotificationDelivery(
+            channel="discord",
+            event_id="runtime-error",
+            success=False,
+            error=f"{FAKE_WEBHOOK_URL} {self.plan.summary} {self.plan.location}",
+            dedup_key="runtime-error",
+        )
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with patch.object(main, "load_dotenv_file"), patch.object(
+            main, "load_settings", side_effect=RuntimeError(sensitive_message)
+        ), patch.object(
+            main, "send_failure_notification", return_value=failure_delivery
+        ), patch("sys.stdout", stdout), patch("sys.stderr", stderr):
+            result = main.main()
+
+        self.assertEqual(result, 1)
+        self.assertIn(
+            "[smart-departure] startup failed: RuntimeError",
+            stderr.getvalue().splitlines(),
+        )
+        self.assertIn(
+            "[smart-departure] failure notification failed: "
+            "channel=discord error=send_failed",
+            stderr.getvalue().splitlines(),
+        )
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertNotIn(sensitive_message, output)
+        self.assertNotIn(FAKE_WEBHOOK_URL, output)
+        self.assertNotIn(self.plan.summary, output)
+        self.assertNotIn(self.plan.location, output)
 
 
 if __name__ == "__main__":
