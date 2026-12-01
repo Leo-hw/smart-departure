@@ -402,6 +402,139 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual([plan.event_id for plan in plans], ["event-1"])
         mock_build.assert_not_called()
 
+    def test_load_or_build_daily_schedule_rebuilds_corrupt_snapshots(self):
+        valid_plan = self._serialized_plan()
+        invalid_plans = {
+            "missing plans": {},
+            "null plans": {"plans": None},
+            "object plans": {"plans": valid_plan},
+            "string plans": {"plans": "invalid"},
+            "mixed plans": {"plans": [valid_plan, None]},
+            "missing required key": {
+                "plans": [{key: value for key, value in valid_plan.items() if key != "event_id"}],
+            },
+        }
+        for field, value in (
+            ("summary", 123),
+            ("is_estimated", 0),
+            ("event_start", "invalid"),
+            ("departure_time", None),
+            ("event_end", ""),
+            ("travel_minutes", True),
+            ("buffer_minutes", 10.0),
+            ("trusted_travel_minutes", False),
+            ("current_travel_minutes", "35"),
+            ("occasion", None),
+            ("travel_source", []),
+            ("stages", {}),
+            ("stages", [None]),
+            ("stages", [{"label": 1, "alert_time": valid_plan["departure_time"]}]),
+            ("stages", [{"label": "Test prep", "alert_time": "invalid"}]),
+            ("stages", [{"label": "Test prep"}]),
+        ):
+            invalid_plans[f"{field}={value!r}"] = {
+                "plans": [{**valid_plan, field: value}],
+            }
+
+        plan = self._make_plan()
+        built_at = self.now - timedelta(minutes=5)
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            for ttl in (10, 0):
+                settings = {
+                    **self.settings,
+                    "schedule": {**self.settings["schedule"], "snapshot_ttl_minutes": ttl},
+                }
+                for case, payload in invalid_plans.items():
+                    with self.subTest(ttl=ttl, case=case):
+                        schedule_path.write_text(json.dumps({
+                            "date": self.now.date().isoformat(),
+                            "version": 3,
+                            "built_at": built_at.isoformat(),
+                            **payload,
+                        }), encoding="utf-8")
+
+                        with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                            "core.scheduler.build_daily_plans", return_value=[plan]
+                        ) as mock_build:
+                            plans = load_or_build_daily_schedule(settings, now=self.now)
+
+                        mock_build.assert_called_once_with(settings, now=self.now, prior_plans=[])
+                        self.assertEqual(plans, [plan])
+                        snapshot = json.loads(schedule_path.read_text(encoding="utf-8"))
+                        self.assertEqual(snapshot["version"], 3)
+                        self.assertEqual(snapshot["date"], self.now.date().isoformat())
+                        self.assertEqual(snapshot["built_at"], self.now.isoformat())
+                        self.assertEqual(len(snapshot["plans"]), 1)
+                        saved_plan = snapshot["plans"][0]
+                        self.assertEqual(saved_plan["event_id"], plan.event_id)
+                        self.assertEqual(saved_plan["departure_time"], plan.departure_time.isoformat())
+                        self.assertEqual(saved_plan["stages"][-1]["label"], "출발")
+
+    def test_load_or_build_daily_schedule_reuses_fresh_empty_snapshot(self):
+        settings = {
+            **self.settings,
+            "schedule": {**self.settings["schedule"], "snapshot_ttl_minutes": 10},
+        }
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            schedule_path.write_text(json.dumps({
+                "date": self.now.date().isoformat(),
+                "version": 3,
+                "built_at": (self.now - timedelta(minutes=5)).isoformat(),
+                "plans": [],
+            }), encoding="utf-8")
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                "core.scheduler.build_daily_plans"
+            ) as mock_build:
+                plans = load_or_build_daily_schedule(settings, now=self.now)
+
+        self.assertEqual(plans, [])
+        mock_build.assert_not_called()
+
+    def test_schedule_snapshot_recovery_preserves_departure_dedup(self):
+        plan = self._make_plan()
+        departure = ScheduledAlert("departure", plan.departure_time, plan)
+        cached_plan = self._serialized_plan()
+        self.assertEqual(cached_plan["stages"][-1]["alert_key"], departure.dedup_key)
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            schedule_path.write_text(json.dumps({
+                "date": self.now.date().isoformat(),
+                "version": 3,
+                "built_at": self.now.isoformat(),
+                "plans": [cached_plan, None],
+            }), encoding="utf-8")
+            sent_alerts_path = Path(tempdir) / "sent_alerts.json"
+            sent_alerts_path.write_text(json.dumps({
+                short_id(departure.dedup_key): {
+                    "status": "sent",
+                    "sent_at": departure.alert_time.isoformat(),
+                    "event_start": plan.event_start.isoformat(),
+                },
+            }, indent=2), encoding="utf-8")
+            original_bytes = sent_alerts_path.read_bytes()
+
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                "core.scheduler.build_daily_plans", return_value=[plan]
+            ) as mock_build, patch("core.dedup.SENT_ALERTS_PATH", sent_alerts_path):
+                recovered = load_or_build_daily_schedule(self.settings, now=self.now)
+                mock_build.assert_called_once_with(self.settings, now=self.now, prior_plans=[])
+                self.assertEqual(sent_alerts_path.read_bytes(), original_bytes)
+                candidates = [
+                    alert for alert in get_alert_candidates(
+                        recovered, self.settings, now=plan.departure_time
+                    )
+                    if alert.alert_type == "departure"
+                ]
+                self.assertEqual([alert.dedup_key for alert in candidates], [departure.dedup_key])
+                pending, skipped = filter_pending_decisions(
+                    candidates, self.settings, now=plan.departure_time
+                )
+
+        self.assertEqual(pending, [])
+        self.assertEqual(skipped, candidates)
+
     def test_stage_snapshot_round_trip_keeps_alert_keys(self):
         plan = self._make_plan()
         stage = PrepStage("준비 시작", plan.departure_time - timedelta(minutes=60))

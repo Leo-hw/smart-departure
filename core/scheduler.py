@@ -84,16 +84,22 @@ def load_or_build_daily_schedule(
         settings.get("schedule", {}).get("snapshot_ttl_minutes", 0)
     )
     snapshot = _load_schedule_snapshot()
-    if _snapshot_is_fresh(snapshot, current_time, snapshot_ttl_minutes):
-        return _deserialize_plans(snapshot.get("plans", []))
-
-    prior_plans = (
-        _deserialize_plans(snapshot.get("plans", []))
-        if snapshot.get("version") == SNAPSHOT_VERSION
+    prior_plans = None
+    if (
+        snapshot.get("version") == SNAPSHOT_VERSION
         and snapshot.get("date") == current_time.date().isoformat()
-        else []
-    )
-    plans = build_daily_plans(settings, now=current_time, prior_plans=prior_plans)
+    ):
+        try:
+            prior_plans = _deserialize_plans(snapshot["plans"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            # A malformed plan invalidates the entire snapshot.
+            pass
+        if prior_plans is not None and _snapshot_is_fresh(
+            snapshot, current_time, snapshot_ttl_minutes
+        ):
+            return prior_plans
+
+    plans = build_daily_plans(settings, now=current_time, prior_plans=prior_plans or [])
     _save_schedule_snapshot(current_time, plans)
     return plans
 
@@ -399,42 +405,73 @@ def _serialize_plan(plan: SchedulePlan) -> dict[str, Any]:
     return payload
 
 
-def _deserialize_plans(raw_plans: Iterable[dict[str, Any]]) -> list[SchedulePlan]:
+def _deserialize_plans(raw_plans: Any) -> list[SchedulePlan]:
+    if not isinstance(raw_plans, list):
+        raise TypeError("Snapshot plans must be a list")
+
     plans: list[SchedulePlan] = []
     for raw_plan in raw_plans:
         if not isinstance(raw_plan, dict):
-            continue
+            raise TypeError("Snapshot plan must be an object")
+
+        for key in (
+            "event_id", "summary", "location", "event_start", "departure_time",
+            "transport_mode", "provider",
+        ):
+            if not isinstance(raw_plan[key], str):
+                raise TypeError("Invalid snapshot plan string")
+        occasion = raw_plan.get("occasion", "casual")
+        travel_source = raw_plan.get("travel_source", "api")
+        if not isinstance(occasion, str) or not isinstance(travel_source, str):
+            raise TypeError("Invalid snapshot plan string")
+
+        for key in ("travel_minutes", "buffer_minutes"):
+            if type(raw_plan[key]) is not int:
+                raise TypeError("Invalid snapshot plan minutes")
+        for key in ("trusted_travel_minutes", "current_travel_minutes"):
+            value = raw_plan.get(key)
+            if value is not None and type(value) is not int:
+                raise TypeError("Invalid snapshot plan minutes")
+        if not isinstance(raw_plan["is_estimated"], bool):
+            raise TypeError("Invalid snapshot plan boolean")
+
+        event_end = raw_plan.get("event_end")
+        if event_end is not None and not isinstance(event_end, str):
+            raise TypeError("Invalid snapshot plan end time")
+
+        raw_stages = raw_plan.get("stages", [])
+        if not isinstance(raw_stages, list):
+            raise TypeError("Snapshot stages must be a list")
+        stages = []
+        for stage in raw_stages:
+            if not isinstance(stage, dict) or not isinstance(stage.get("label"), str):
+                raise TypeError("Invalid snapshot stage label")
+            if stage["label"] == "출발":
+                continue
+            alert_time = stage["alert_time"]
+            if not isinstance(alert_time, str):
+                raise TypeError("Invalid snapshot stage time")
+            stages.append(PrepStage(stage["label"], _parse_datetime(alert_time)))
+
         plans.append(
             SchedulePlan(
-                event_id=str(raw_plan["event_id"]),
-                summary=str(raw_plan["summary"]),
-                location=str(raw_plan["location"]),
-                event_start=_parse_datetime(str(raw_plan["event_start"])),
-                travel_minutes=int(raw_plan["travel_minutes"]),
-                is_estimated=bool(raw_plan["is_estimated"]),
-                departure_time=_parse_datetime(str(raw_plan["departure_time"])),
+                event_id=raw_plan["event_id"],
+                summary=raw_plan["summary"],
+                location=raw_plan["location"],
+                event_start=_parse_datetime(raw_plan["event_start"]),
+                travel_minutes=raw_plan["travel_minutes"],
+                is_estimated=raw_plan["is_estimated"],
+                departure_time=_parse_datetime(raw_plan["departure_time"]),
                 prep_alert_time=None,
-                transport_mode=str(raw_plan["transport_mode"]),
-                provider=str(raw_plan["provider"]),
-                buffer_minutes=int(raw_plan["buffer_minutes"]),
-                occasion=str(raw_plan.get("occasion", "casual")),
-                stages=tuple(
-                    PrepStage(str(stage["label"]), _parse_datetime(str(stage["alert_time"])))
-                    for stage in raw_plan.get("stages", []) if stage.get("label") != "출발"
-                ),
-                travel_source=str(raw_plan.get("travel_source", "api")),
-                trusted_travel_minutes=(
-                    int(raw_plan["trusted_travel_minutes"])
-                    if raw_plan.get("trusted_travel_minutes") is not None else None
-                ),
-                current_travel_minutes=(
-                    int(raw_plan["current_travel_minutes"])
-                    if raw_plan.get("current_travel_minutes") is not None else None
-                ),
-                event_end=(
-                    _parse_datetime(str(raw_plan["event_end"]))
-                    if raw_plan.get("event_end") else None
-                ),
+                transport_mode=raw_plan["transport_mode"],
+                provider=raw_plan["provider"],
+                buffer_minutes=raw_plan["buffer_minutes"],
+                occasion=occasion,
+                stages=tuple(stages),
+                travel_source=travel_source,
+                trusted_travel_minutes=raw_plan.get("trusted_travel_minutes"),
+                current_travel_minutes=raw_plan.get("current_travel_minutes"),
+                event_end=_parse_datetime(event_end) if event_end is not None else None,
             )
         )
     return plans
