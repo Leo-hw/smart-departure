@@ -39,12 +39,22 @@
 | 26 | T-027 | READY | Maps 캐시의 잘못된 이동 시간 무시. 메모: `core/maps_service.py`, `tests/test_maps_service.py`; 캐시의 0·음수·불리언 분은 사용하지 않고 API 실패 시 기존 추정값으로 간다. 정상 캐시와 provider 선택은 유지한다. AC: `python3 -m unittest tests.test_maps_service` 및 전체 테스트 통과. 야간: OK — 로컬 캐시 fixture만 사용 |
 | 27 | T-028 | READY | 손상된 일정 스냅샷 복구. 메모: `core/scheduler.py`, `tests/test_scheduler.py`; JSON은 유효하지만 plans 필드가 누락·오염된 스냅샷은 재조회 대상으로 처리하고, 정상 TTL 재사용·dedup은 유지한다. AC: `python3 -m unittest tests.test_scheduler` 및 전체 테스트 통과. 야간: OK — 임시 스냅샷만 사용 |
 | 28 | T-029 | READY | Telegram 2xx 응답의 실패 판정. 메모: `core/notifier.py`, `tests/test_notifier.py`; HTTP 200이어도 Telegram JSON `ok:false`·깨진 응답이면 성공으로 기록하지 않고 오류 본문은 로그에 싣지 않는다. Discord 204 성공은 유지한다. AC: `python3 -m unittest tests.test_notifier` 및 전체 테스트 통과. 야간: OK — 가짜 HTTP 응답만 사용 |
-| 29 | T-030 | READY | 아침·짐 브리프의 잘못된 시각 설정 처리. 메모: `core/daily_brief.py`, `tests/test_daily_brief.py`, `tests/test_trip_brief.py`; `morning_time`·`packing_time` 형식/범위 오류로 전체 실행이 중단되지 않게 기본 시각으로 되돌리고 정상 발송 창은 유지한다. AC: `python3 -m unittest tests.test_daily_brief tests.test_trip_brief` 및 전체 테스트 통과. 야간: OK — 가짜 CLI만 사용 |
-| 30 | T-031 | READY | dedup 저장 상태 회귀 검사. 메모: `tests/test_dedup.py` 중심; 깨진 JSON·잘못된 레코드·레거시 평문 키의 처리와 성공/봉인 키 재전송 방지를 임시 파일로 검증한다. 발견된 결함만 `core/dedup.py`에서 최소 수정한다. AC: `python3 -m unittest tests.test_dedup` 및 전체 테스트 통과. 야간: OK — 임시 dedup 파일만 사용 |
-| 31 | T-032 | READY | 알림 채널 설정 오류를 명확히 처리. 메모: `shared/config/runtime_config.py`, `tests/test_runtime_config.py`; `enabled_channels`가 null·숫자·객체이면 원시 TypeError 없이 설정 오류로 보고, 문자열·목록의 기존 정규화는 유지한다. AC: `python3 -m unittest tests.test_runtime_config` 및 전체 테스트 통과. 야간: OK — 로컬 설정 fixture만 사용 |
-| 32 | T-033 | READY | 운영 문서의 오래된 배포 설명 정정. 메모: `CLAUDE.md`의 Railway cron·텔레그램 단일 채널 설명을 현재 `README.md`·`deploy/begonia_phone.md`의 폰 타이머·선택 채널 상태에 맞춘다. 코드·설정 변경 없음. AC: `python3 -m unittest discover -s tests` 및 `git diff --check` 통과. 야간: OK — 문서만 수정 |
+| 29 | T-030 | 🟢 DONE | 아침·짐 브리프의 잘못된 시각 설정 처리 |
+| 30 | T-031 | 🟢 DONE | dedup 저장 상태 회귀 검사 |
+| 31 | T-032 | 🟢 DONE | 알림 채널 설정 오류를 명확히 처리 |
+| 32 | T-033 | 🟢 DONE | 운영 문서의 오래된 배포 설명 정정 |
+| 33 | T-034 | READY | 잘못된 일반 일정 날짜 격리. 메모: `core/calendar_service.py`, `tests/test_calendar_service.py`; 일반 timed 이벤트의 잘못된 `start.dateTime` 또는 `end.dateTime` 한 건이 같은 응답의 정상 일정을 막지 않게 한다. T-026 이후. AC: `python3 -m unittest tests.test_calendar_service` 및 전체 테스트 통과. 야간: OK — 가짜 Calendar 응답만 사용 |
+| 34 | T-035 | READY | 지도 API 비유한 소요 시간 방어. 메모: `core/maps_service.py`, `tests/test_maps_service.py`; Google `NaN`·`Infinity` duration과 Kakao 비유한·불리언 duration을 캐시하지 않고 기존 캐시→추정 fallback을 따른다. T-027 이후. AC: `python3 -m unittest tests.test_maps_service` 및 전체 테스트 통과. 야간: OK — 가짜 HTTP 응답만 사용 |
+| 35 | T-036 | READY | 코디 요약의 비정상 체감 온도 무시. 메모: `core/daily_brief.py`, `tests/test_daily_brief.py`; CLI `summary.feels_min/max`가 불리언·NaN·무한대면 숫자 온도로 표시하지 않고 텍스트 첫 줄로 fallback한다. 정상 수치와 원문 비노출 유지. AC: `python3 -m unittest tests.test_daily_brief` 및 전체 테스트 통과. 야간: OK — 가짜 CLI 응답만 사용 |
+| 36 | T-037 | READY | 설정 루트·섹션 형식 오류 정리. 메모: `shared/config/runtime_config.py`, `tests/test_runtime_config.py`; YAML 루트 또는 `user`·`notification` 섹션이 목록·문자열이면 원시 AttributeError 대신 필드명 있는 설정 오류로 종료한다. T-032 동작 유지. AC: `python3 -m unittest tests.test_runtime_config` 및 전체 테스트 통과. 야간: OK — 임시 설정 fixture만 사용 |
+| 37 | T-038 | READY | 출발 판단 경계 회귀 검사. 메모: `tests/test_departure_engine.py` 중심; 알림 창 양쪽 경계의 포함·1초 초과 제외, 시간대 변환, 출발 시각 정렬을 가짜 Maps 값으로 검증하고 발견된 결함만 `core/departure_engine.py`에서 수정한다. AC: `python3 -m unittest tests.test_departure_engine` 및 전체 테스트 통과. 야간: OK — 가짜 지도 결과만 사용 |
+| 38 | T-039 | READY | 전송 실패 로그의 원문 오류 차단. 메모: `main.py`, `tests/test_main_privacy.py`; 전송 결과의 `error` 문자열에 URL·일정명·주소가 섞여도 stderr에 원문을 싣지 않고 채널·안전한 실패 분류만 남긴다. 기존 종료 코드 1과 해시 ID 유지. AC: `python3 -m unittest tests.test_main_privacy` 및 전체 테스트 통과. 야간: OK — 가짜 전송 결과만 사용 |
+| 39 | T-040 | READY | 일일 브리프 README 누락 보충. 메모: `README.md` Daily Brief 절에 여행 전날 짐·여행 중 아침 발송 조건, `packing_time` 기본값, 여행 중 집 도시 브리프 생략을 현재 `core/daily_brief.py` 동작대로 기술한다. 코드·설정 변경 없음. AC: `python3 -m unittest tests.test_trip_brief` 및 `git diff --check` 통과. 야간: OK — 문서만 수정 |
+| 40 | T-041 | READY | 과거 폰 인계서의 완료 항목 명시. 메모: `deploy/begonia_phone.md` 2~4절의 2026-11-14 관찰·미해결 목록을 과거 기록으로 분명히 표시하고 T-017~T-020 완료 및 T-016 보류 링크를 붙인다. 운영 명령·설정 변경 없음. AC: `python3 -m unittest discover -s tests` 및 `git diff --check` 통과. 야간: OK — 문서만 수정 |
+| 41 | T-042 | READY | SPEC 구현 단계와 현 운영 상태 정합화. 메모: `SPEC.md` 9절의 구 Railway·텔레그램 단일 채널 티켓 설명을 이력으로 표시하고 현재 Phase의 폰 타이머·선택 채널·T-016 보류를 `PIPELINE.md` 기준으로 짧게 명시한다. 기능 요구·설정 변경 없음. AC: `python3 -m unittest discover -s tests` 및 `git diff --check` 통과. 야간: OK — 문서만 수정 |
+| 42 | T-043 | READY | Discord 메시지 길이 경계 검사. 메모: `core/notifier.py`, `tests/test_notifier.py`; 긴 코디 추가 문구가 있을 때 Discord payload가 2000자를 넘지 않게 하고 Telegram 본문과 알림 키는 유지한다. T-029 이후. AC: `python3 -m unittest tests.test_notifier` 및 전체 테스트 통과. 야간: OK — 가짜 HTTP 응답만 사용 |
 
-**현재 후속 작업**: T-023~T-025 구현과 11/30 후속 결정은 완료됐다. 12/01의 T-026~T-033은 같은 begonia 폰 운영 Phase 안의 오프라인 견고성·문서 정합성 작업이다. 각 행의 메모가 범위와 AC이며, 실행기는 시작 전 해당 행으로 `tickets/T-XXX.md`를 작성한 다음 `current-task.md` 심링크를 갱신한다. 공통 완료 명령은 `python3 -m unittest discover -s tests`, `python3 -m compileall -q core main.py`, `git diff --check`다. weather-outfit-bot 실키·폰 수신 검증은 별도 대기다. `arrivalTime` 운영 적용은 T-022의 제한적 결과만으로 결정하지 않는다. T-016 카카오 대중교통 전환 여부는 별도 결정.
+**현재 후속 작업**: T-023~T-025 구현과 11/30 후속 결정, T-030~T-033은 완료됐다. 12/01~12/02의 T-026~T-029 및 T-034~T-043은 같은 begonia 폰 운영 Phase 안의 오프라인 견고성·회귀 검사·문서 정합성 작업이다. 각 행의 메모가 범위와 AC이며, 실행기는 시작 전 해당 행으로 `tickets/T-XXX.md`를 작성한 다음 `current-task.md` 심링크를 갱신한다. 공통 완료 명령은 `python3 -m unittest discover -s tests`, `python3 -m compileall -q core main.py`, `git diff --check`다. weather-outfit-bot 실키·폰 수신 검증은 별도 대기다. `arrivalTime` 운영 적용은 T-022의 제한적 결과만으로 결정하지 않는다. T-016 카카오 대중교통 전환 여부는 별도 결정.
 
 > T-016(카카오 대중교통 전환)은 보류한다. Google Routes의 대중교통 경로·단계가 폰에서 확인됐고, T-018에서 출발 시각의 보수적 유지 정책을 적용했다. T-015의 3개 경로 시험에서는 카카오 추천 경로와 Google의 소요 시간 차이가 1~3분이었지만, 포괄적인 품질 검증은 아니다. 전환한다면 소요 시간 계산에 선택한 동일 경로의 승하차·환승·도보 단계를 알림에 간단히 표시하고 카카오맵 길찾기 링크를 제공한다.
 
@@ -103,6 +113,16 @@
 | T-031-1 | [후속 DEPLOY-WAIT] dedup 저장 상태 회귀 검사 | - | DONE | T-031 |
 | T-032-1 | [후속 DEPLOY-WAIT] 알림 채널 설정 오류를 명확히 처리 | - | DONE | T-032 |
 | T-033-1 | [후속 DEPLOY-WAIT] 운영 문서의 오래된 배포 설명 정정 | - | DONE | T-033 |
+| T-034 | 잘못된 일반 일정 날짜 격리 | Codex | READY | T-026 |
+| T-035 | 지도 API 비유한 소요 시간 방어 | Codex | READY | T-027 |
+| T-036 | 코디 요약의 비정상 체감 온도 무시 | Codex | READY | - |
+| T-037 | 설정 루트·섹션 형식 오류 정리 | Codex | READY | T-032 |
+| T-038 | 출발 판단 경계 회귀 검사 | Codex | READY | - |
+| T-039 | 전송 실패 로그의 원문 오류 차단 | Codex | READY | - |
+| T-040 | 일일 브리프 README 누락 보충 | Codex | READY | - |
+| T-041 | 과거 폰 인계서의 완료 항목 명시 | Codex | READY | - |
+| T-042 | SPEC 구현 단계와 현 운영 상태 정합화 | Codex | READY | - |
+| T-043 | Discord 메시지 길이 경계 검사 | Codex | READY | T-029 |
 <!-- QUEUE:END -->
 
 ---
