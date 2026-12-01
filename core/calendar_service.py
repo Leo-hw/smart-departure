@@ -119,22 +119,28 @@ def _normalize_trip_candidate(item: dict[str, Any]) -> TripEvent | None:
         return None
 
     start, end = item.get("start") or {}, item.get("end") or {}
-    all_day = bool(start.get("date"))
-    if all_day:
-        start_date = date.fromisoformat(start["date"])
-        end_date = start_date
-        if end.get("date"):
-            end_date = date.fromisoformat(end["date"]) - timedelta(days=1)
-    else:
-        start_time = _parse_event_start_time(start)
-        end_time = _parse_event_start_time(end)
-        if start_time is None or end_time is None:
-            return None
-        start_date, end_date = start_time.date(), end_time.date()
-        if end_time.time() == time.min:
-            end_date -= timedelta(days=1)
-        if end_date <= start_date:
-            return None
+    all_day = "date" in start
+    try:
+        if all_day:
+            start_date = date.fromisoformat(start["date"])
+            end_date = start_date
+            if "date" in end:
+                exclusive_end = date.fromisoformat(end["date"])
+                if exclusive_end <= start_date:
+                    return None
+                end_date = exclusive_end - timedelta(days=1)
+        else:
+            start_time = _parse_event_start_time(start)
+            end_time = _parse_event_start_time(end)
+            if start_time is None or end_time is None:
+                return None
+            start_date, end_date = start_time.date(), end_time.date()
+            if end_time.time() == time.min:
+                end_date -= timedelta(days=1)
+            if end_date <= start_date:
+                return None
+    except (TypeError, ValueError, OverflowError):
+        return None
 
     return TripEvent(
         summary=str(item.get("summary") or "").strip(),

@@ -4,17 +4,18 @@ import io
 import os
 import tempfile
 import unittest
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import main as entrypoint
-from core.calendar_service import CalendarEvent, TripEvent, _normalize_trip_candidate
+from core.calendar_service import CalendarEvent, TripEvent, _normalize_trip_candidate, get_trip_candidates
 from core.daily_brief import KST, call_day_brief, due_trip_briefs, is_trip, trip_request
 from core.notifier import NotificationDelivery, format_scheduled_alert_message
 from core.scheduler import ScheduledAlert
+from tests.test_calendar_service import _FakeService
 from tests.test_daily_brief import COMMAND, make_plan
 
 START = date(2026, 12, 5)
@@ -100,6 +101,61 @@ class TripBriefTests(unittest.TestCase):
                 })
                 self.assertIsInstance(event, TripEvent)
                 self.assertEqual(event.end_date, date(2026, 12, 6))
+
+    def test_invalid_trip_dates_do_not_hide_valid_candidates(self):
+        all_day_start = {"date": "2026-12-05"}
+        all_day_end = {"date": "2026-12-08"}
+        timed_start = {"dateTime": "2026-12-04T16:00:00Z"}
+        timed_end = {"dateTime": "2026-12-06T15:00:00Z"}
+        valid = [
+            {"id": "fake-shared", "start": all_day_start, "end": all_day_end},
+            {"id": "fake-other", "start": timed_start, "end": timed_end},
+        ]
+        for label, start, end in (
+            ("all-day start", {"date": "bad-date"}, all_day_end),
+            ("all-day end", all_day_start, {"date": "bad-date"}),
+            ("empty all-day end", all_day_start, {"date": ""}),
+            ("null all-day end", all_day_start, {"date": None}),
+            ("equal all-day end", all_day_start, all_day_start),
+            ("earlier all-day end", all_day_start, {"date": "2026-12-04"}),
+            ("timed start", {"dateTime": "bad-time"}, timed_end),
+            ("timed end", timed_start, {"dateTime": "bad-time"}),
+            ("earlier timed end", timed_end, timed_start),
+            ("KST conversion overflow", timed_start, {"dateTime": "9999-12-31T23:00:00Z"}),
+        ):
+            with self.subTest(case=label):
+                invalid = {
+                    "id": "fake-shared",
+                    "summary": "Fake trip summary",
+                    "location": "Fake trip location",
+                    "start": start,
+                    "end": end,
+                }
+                candidates = self._fetch_trip_candidates([invalid, *valid])
+                self.assertEqual(
+                    [(event.event_id, event.start_date, event.end_date) for event in candidates],
+                    [("fake-shared", START, END), ("fake-other", START, date(2026, 12, 6))],
+                )
+
+    def test_all_invalid_trip_dates_return_no_candidates(self):
+        self.assertEqual(self._fetch_trip_candidates([
+            {"id": "fake-all-day", "start": {"date": "bad-date"}},
+            {"id": "fake-timed", "start": {"dateTime": "bad-time"}},
+        ]), [])
+
+    def _fetch_trip_candidates(self, items):
+        service = _FakeService({"fake-calendar": {"items": items}})
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch("core.calendar_service._build_calendar_service", return_value=service),
+            patch.dict(os.environ, {"GOOGLE_CALENDAR_IDS": "fake-calendar"}),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            candidates = get_trip_candidates(START)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+        return candidates
 
     def test_trip_request_packing_and_daily_shape(self):
         packing = {
