@@ -2,12 +2,94 @@ from __future__ import annotations
 
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+import yaml
 
 from shared.config.runtime_config import get_enabled_channels, load_settings, validate_environment
 
 
 class RuntimeConfigTests(unittest.TestCase):
+    def test_load_settings_rejects_non_mapping_root_and_sections(self):
+        marker = "fake-private-value"
+        cases = {
+            "settings root": ["[]", f"- {marker}", marker, '""', f'"{marker}: value"'],
+            "user": [
+                f"user: [{marker}]",
+                f"user: {marker}",
+                f"user:\n  - {marker}",
+                f'"user": [{marker}]',
+            ],
+            "notification": [
+                f"notification: [{marker}]",
+                f"notification: {marker}",
+                f"notification: |\n  {marker}",
+                f"'notification': {marker}",
+            ],
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.yaml"
+            with patch("shared.config.runtime_config.SETTINGS_PATH", path):
+                for parser, module in (("PyYAML", yaml), ("fallback", None)):
+                    with patch.dict("sys.modules", {"yaml": module}):
+                        for location, documents in cases.items():
+                            environments = ({}, {"HOME_ADDRESS": "fake-home"}) if location == "user" else ({},)
+                            for document in documents:
+                                path.write_text(document, encoding="utf-8")
+                                for env in environments:
+                                    with self.subTest(parser=parser, location=location, document=document, env=env):
+                                        with patch.dict(os.environ, env, clear=True):
+                                            with self.assertRaises(RuntimeError) as error:
+                                                load_settings()
+                                        self.assertEqual(str(error.exception), f"{location} must be a mapping")
+                                        self.assertNotIn(marker, str(error.exception))
+
+    def test_fallback_rejects_nonempty_inline_root_mapping(self):
+        marker = "fake-private-value"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.yaml"
+            path.write_text(f"{{user: {marker}}}", encoding="utf-8")
+            with (
+                self.subTest(parser="fallback", location="settings root"),
+                patch("shared.config.runtime_config.SETTINGS_PATH", path),
+                patch.dict("sys.modules", {"yaml": None}),
+                patch.dict(os.environ, {}, clear=True),
+            ):
+                with self.assertRaises(RuntimeError) as error:
+                    load_settings()
+                self.assertEqual(str(error.exception), "settings root inline mappings are unsupported")
+                self.assertNotIn(marker, str(error.exception))
+
+    def test_load_settings_preserves_defaults_and_home_override(self):
+        cases = [
+            ("", {}, {}),
+            ("{}", {}, {}),
+            ("{ } # empty mapping", {}, {}),
+            ("other: sample", {}, {}),
+            ("notification: {}", {}, {}),
+            ('"notification": {}', {}, {}),
+            ("user:\n  home_address: fake-yaml-home", {}, {"home_address": "fake-yaml-home"}),
+            (
+                "user:\n  home_address: fake-yaml-home",
+                {"HOME_ADDRESS": "fake-env-home"},
+                {"home_address": "fake-env-home"},
+            ),
+        ]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.yaml"
+            with patch("shared.config.runtime_config.SETTINGS_PATH", path):
+                for parser, module in (("PyYAML", yaml), ("fallback", None)):
+                    with patch.dict("sys.modules", {"yaml": module}):
+                        for document, env, expected_user in cases:
+                            with self.subTest(parser=parser, document=document, env=env):
+                                path.write_text(document, encoding="utf-8")
+                                with patch.dict(os.environ, env, clear=True):
+                                    settings = load_settings()
+                                self.assertEqual(settings["user"], expected_user)
+                                self.assertEqual(get_enabled_channels(settings), ["discord"])
+
     def test_commute_defaults_are_disabled_with_string_times(self):
         commute = load_settings()["commute"]
         self.assertIn(commute["enabled"], (False, "false"))
@@ -21,9 +103,11 @@ class RuntimeConfigTests(unittest.TestCase):
         self.assertEqual(fallback["return"], "19:00")
 
     def test_prep_profiles_load_with_stage_lists(self):
-        profiles = load_settings()["prep_profiles"]
-        self.assertEqual(set(profiles), {"formal", "semi_formal", "casual", "travel", "sports"})
-        self.assertEqual(profiles["formal"]["stages"][0]["minutes_before_departure"], 120)
+        for parser, module in (("PyYAML", yaml), ("fallback", None)):
+            with self.subTest(parser=parser), patch.dict("sys.modules", {"yaml": module}):
+                profiles = load_settings()["prep_profiles"]
+                self.assertEqual(set(profiles), {"formal", "semi_formal", "casual", "travel", "sports"})
+                self.assertEqual(profiles["formal"]["stages"][0]["minutes_before_departure"], 120)
 
     def test_get_enabled_channels_normalizes_unique_values(self):
         settings = {

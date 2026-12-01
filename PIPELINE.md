@@ -116,7 +116,7 @@
 | T-034 | 잘못된 일반 일정 날짜 격리 | Codex | DONE | T-026 |
 | T-035 | 지도 API 비유한 소요 시간 방어 | Codex | DONE | T-027 |
 | T-036 | 코디 요약의 비정상 체감 온도 무시 | Codex | DONE | - |
-| T-037 | 설정 루트·섹션 형식 오류 정리 | Codex | READY | T-032 |
+| T-037 | 설정 루트·섹션 형식 오류 정리 | Codex | DEV_DONE | T-032 |
 | T-038 | 출발 판단 경계 회귀 검사 | Codex | DONE | - |
 | T-039 | 전송 실패 로그의 원문 오류 차단 | Codex | DONE | - |
 | T-040 | 일일 브리프 README 누락 보충 | Codex | DONE | - |

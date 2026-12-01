@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,18 @@ def load_settings() -> dict[str, Any]:
         raise FileNotFoundError(f"Settings file not found: {SETTINGS_PATH}")
 
     settings = _read_yaml_settings(SETTINGS_PATH)
-    user_settings = settings.setdefault("user", {})
-    notification_settings = settings.setdefault("notification", {})
+    if not isinstance(settings, dict):
+        raise RuntimeError("settings root must be a mapping")
+
+    user_settings = settings.get("user", {})
+    notification_settings = settings.get("notification", {})
+    if not isinstance(user_settings, dict):
+        raise RuntimeError("user must be a mapping")
+    if not isinstance(notification_settings, dict):
+        raise RuntimeError("notification must be a mapping")
+
+    settings["user"] = user_settings
+    settings["notification"] = notification_settings
     notification_settings.setdefault("enabled_channels", ["discord"])
     notification_settings.setdefault("discord", {})
     notification_settings.setdefault("telegram", {})
@@ -98,7 +109,7 @@ def validate_environment(settings: dict[str, Any]) -> dict[str, str]:
     return {name: os.environ[name] for name in sorted(set(required_vars))}
 
 
-def _read_yaml_settings(path: Path) -> dict[str, Any]:
+def _read_yaml_settings(path: Path) -> Any:
     """Load YAML with PyYAML when available and a minimal fallback otherwise."""
     try:
         import yaml  # type: ignore
@@ -106,7 +117,8 @@ def _read_yaml_settings(path: Path) -> dict[str, Any]:
         return _parse_simple_yaml(path.read_text(encoding="utf-8"))
 
     with path.open("r", encoding="utf-8") as handle:
-        return yaml.safe_load(handle) or {}
+        settings = yaml.safe_load(handle)
+    return {} if settings is None else settings
 
 
 def _parse_simple_yaml(raw_text: str) -> dict[str, Any]:
@@ -114,6 +126,17 @@ def _parse_simple_yaml(raw_text: str) -> dict[str, Any]:
     root: dict[str, Any] = {}
     stack: list[tuple[int, dict[str, Any] | list[Any]]] = [(-1, root)]
     lines = [line for line in raw_text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+    if lines:
+        first_line = lines[0].strip()
+        if first_line.startswith("{"):
+            if len(lines) == 1 and re.fullmatch(r"\{\s*\}(?:\s+#.*)?", first_line):
+                return root
+            raise RuntimeError("settings root inline mappings are unsupported")
+        if first_line.startswith(("- ", "[", "|", ">")) or not re.match(
+            r"""^(?:"[^"]*"|'[^']*'|[^"'#:][^:]*):(?:\s|$)""", first_line
+        ):
+            raise RuntimeError("settings root must be a mapping")
 
     for index, raw_line in enumerate(lines):
         indent = len(raw_line) - len(raw_line.lstrip(" "))
@@ -139,8 +162,20 @@ def _parse_simple_yaml(raw_text: str) -> dict[str, Any]:
         value = value.strip()
         if not isinstance(parent, dict):
             raise ValueError(f"Unsupported YAML mapping: {stripped}")
+        if parent is root and key in ('"user"', "'user'", '"notification"', "'notification'"):
+            key = key[1:-1]
+        is_validated_section = parent is root and key in ("user", "notification")
+        if is_validated_section:
+            section_value = value.split("  #", 1)[0].rstrip()
+            if section_value == "{}":
+                parent[key] = {}
+                continue
+            if re.fullmatch(r"[|>][1-9+-]{0,2}", section_value):
+                raise RuntimeError(f"{key} must be a mapping")
         if value == "":
             next_line = lines[index + 1].strip() if index + 1 < len(lines) else ""
+            if is_validated_section and (next_line == "-" or next_line.startswith("- ")):
+                raise RuntimeError(f"{key} must be a mapping")
             container: dict[str, Any] | list[Any] = [] if next_line.startswith("- ") else {}
             parent[key] = container
             stack.append((indent, container))
