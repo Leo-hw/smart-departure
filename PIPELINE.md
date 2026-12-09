@@ -125,7 +125,7 @@
 | T-043 | Discord 메시지 길이 경계 검사 | Codex | DONE | T-029 |  |
 | T-037-1 | [후속 QA-FAIL] 설정 루트·섹션 형식 오류 정리 | - | DONE | T-037 | **사용자 결정(디스코드 12/05): 회장 지시(12/05): T-037이 QA 불합격 뒤 범위가 그대로라 막혀 있었다. T-037은 이미 DONE이라 범위를 되돌리지 않고, 후속 티켓인 T-037-1을 T-037의 수정 범위로 삼아 주간 큐에서 진행한다. 범위는 T-037-1의 QA 지적 사항을 반영하는 것이다. 대상은 `shared/config/runtime_config.py`의 `load_settings`와 `_parse_simple_yaml`, 그리고 `tests/test_runtime_config.py`다. YAML 루트 또는 `user`·`notification` 섹션이 목록·문자열·블록 스칼라·인라인 형식이면, 원시 AttributeError나 ValueError 대신 필드명이 있는 RuntimeError로 종료하게 한다. 이때 PyYAML 경로와 `_parse_simple_yaml` 폴백 경로가 같은 오류 문구를 내야 한다. 구현자는 먼저 현재 코드에서 QA 지적 항목이 아직 재현되는지 확인하고, 재현되는 것만 고친다. 재현 테스트는 임시 설정 fixture와 가짜 값만 쓴다. T-032의 채널 설정 동작(기본값 discord, `get_enabled_channels`)은 그대로 둔다. 하지 않을 것: 운영 설정·API 키 변경, 새 설정 항목 추가, 설정 로더 구조 개편. AC: `python3 -m unittest tests.test_runtime_config`와 전체 테스트가 통과한다. 이 기록은 반영 시점 코드와 PIPELINE.md를 근거로 했다. `tickets/T-037.md`, `tickets/T-037-1.md`, `tickets/T-037-1-report.md`는 이 worktree에 없어서 QA 지적 원문은 읽지 못했다. 그래서 위 범위는 코드 기준으로 구체화한 것이다. 원문이 이 범위와 다르면 T-037-1의 QA 리포트가 우선한다.** **12/05 원 티켓 T-037 닫힘 → 자동으로 닫음** |
 | T-040-1 | [후속 QA-FAIL] 일일 브리프 README 누락 보충 | - | DONE | T-040 **12/02 원 티켓 T-040 닫힘 → 자동으로 닫음** |  |
-| T-044 | 아침 브리프 미발송·실패를 조용히 넘기지 않고 알림 + 건너뜀 사유 로그 보강 | Codex | TODO | - | - |
+| T-044 | 아침 브리프 미발송·실패를 조용히 넘기지 않고 알림 + 건너뜀 사유 로그 보강 | Codex | DEV_DONE | - | - |
 | T-045 | 운영 확인: 12/09 아침 브리프 미발송 원인 확정과 12/10 아침 실제 발송 확인 | Codex | BACKLOG | - | - |
 <!-- QUEUE:END -->
 
