@@ -170,6 +170,69 @@ class SchedulerTests(unittest.TestCase):
                 self.assertEqual(recovered[0].travel_minutes, 20)
                 self.assertEqual(recovered[0].trusted_travel_minutes, 20)
 
+    def _lookup(self, event, minutes, prior=()):
+        with patch("core.scheduler.build_departure_decisions", return_value=[self._decision(event, minutes)]):
+            return build_daily_plans(self.settings, now=self.now, events=[event], prior_plans=prior)
+
+    def _transit_event(self):
+        return CalendarEvent("test", "Gangnam", datetime(2026, 4, 19, 19, 0, tzinfo=KST), "event-1")
+
+    def test_transit_outlier_does_not_become_trusted(self):
+        event = self._transit_event()
+        plans = self._lookup(event, 134, self._lookup(event, 26))
+        self.assertEqual(plans[0].trusted_travel_minutes, 26)
+        self.assertEqual(plans[0].travel_minutes, 26)
+        self.assertEqual(plans[0].current_travel_minutes, 134)
+
+    def test_transit_normal_increase_still_uses_max(self):
+        event = self._transit_event()
+        plans = self._lookup(event, 40, self._lookup(event, 26))
+        self.assertEqual(plans[0].trusted_travel_minutes, 40)
+        self.assertEqual(plans[0].travel_minutes, 40)
+
+    def test_transit_increase_just_below_threshold_is_accepted(self):
+        event = self._transit_event()
+        # 기준 40: 1.5배=60, +30=70. 70은 폭 조건을 넘지 못함(비율은 넘음)
+        plans = self._lookup(event, 70, self._lookup(event, 40))
+        self.assertEqual(plans[0].trusted_travel_minutes, 70)
+        # 기준 100: 1.5배=150, +30=130. 150은 비율 조건을 넘지 못함(폭은 넘음)
+        plans = self._lookup(event, 150, self._lookup(event, 100))
+        self.assertEqual(plans[0].trusted_travel_minutes, 150)
+
+    def test_transit_increase_just_above_threshold_is_outlier(self):
+        event = self._transit_event()
+        plans = self._lookup(event, 71, self._lookup(event, 40))
+        self.assertEqual(plans[0].trusted_travel_minutes, 40)
+        plans = self._lookup(event, 151, self._lookup(event, 100))
+        self.assertEqual(plans[0].trusted_travel_minutes, 100)
+
+    def test_prior_outlier_trusted_recovers_on_next_normal_lookup(self):
+        event = self._transit_event()
+        prior = self._lookup(event, 134)  # 첫 조회 상한 초과 -> trusted None
+        self.assertIsNone(prior[0].trusted_travel_minutes)
+        pinned = SchedulePlan(**{**vars(self._lookup(event, 26)[0]), "trusted_travel_minutes": 134})
+        plans = self._lookup(event, 26, [pinned])
+        self.assertEqual(plans[0].trusted_travel_minutes, 26)
+        self.assertEqual(plans[0].travel_minutes, 26)
+        # 복구 뒤에는 다시 max 규칙
+        plans = self._lookup(event, 40, plans)
+        self.assertEqual(plans[0].trusted_travel_minutes, 40)
+
+    def test_prior_high_trusted_with_high_normal_lookup_is_kept(self):
+        event = self._transit_event()
+        pinned = SchedulePlan(**{**vars(self._lookup(event, 26)[0]), "trusted_travel_minutes": 134})
+        plans = self._lookup(event, 100, [pinned])  # 134 <= 150: 이상치 아님 -> max
+        self.assertEqual(plans[0].trusted_travel_minutes, 134)
+
+    def test_first_lookup_above_cap_is_estimated(self):
+        event = self._transit_event()
+        plans = self._lookup(event, 134)
+        self.assertIsNone(plans[0].trusted_travel_minutes)
+        self.assertTrue(plans[0].is_estimated)
+        self.assertEqual(plans[0].travel_minutes, 30)
+        self.assertEqual(plans[0].current_travel_minutes, 134)
+        self.assertFalse(self._lookup(event, 120)[0].is_estimated)
+
     def test_large_travel_increase_is_urgent_until_event_starts(self):
         plan = self._make_plan()
         plan = SchedulePlan(**{**vars(plan), "event_start": datetime(2026, 4, 19, 19, 0, tzinfo=KST),

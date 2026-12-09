@@ -31,6 +31,49 @@ class MapsServiceTests(unittest.TestCase):
         response.__exit__.return_value = None
         return response
 
+    def _post_body(self, mode, arrival_time):
+        response = self._routes_response({"routes": [{"duration": "1800s"}]})
+        with self._patch_context(), patch.dict(
+            "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=False
+        ), patch.object(maps_service.urllib.request, "urlopen", return_value=response) as mock_urlopen:
+            maps_service.get_travel_time("Home", "Office", mode, arrival_time=arrival_time)
+        return json.loads(mock_urlopen.call_args.args[0].data.decode("utf-8"))
+
+    def test_transit_request_includes_arrival_time_in_kst(self):
+        future = self.fixed_now + timedelta(hours=3)
+        body = self._post_body("transit", future)
+        self.assertEqual(body["arrivalTime"], "2026-04-16T00:00:00+09:00")
+        self.assertTrue(body["arrivalTime"].endswith("+09:00"))
+        self.assertNotIn("departureTime", body)
+
+    def test_transit_request_omits_arrival_time_when_missing_or_past(self):
+        for value in (None, self.fixed_now - timedelta(minutes=1)):
+            with self.subTest(value=value):
+                body = self._post_body("transit", value)
+                self.assertNotIn("arrivalTime", body)
+                self.assertNotIn("departureTime", body)
+
+    def test_naive_arrival_time_is_treated_as_kst(self):
+        body = self._post_body("transit", datetime(2026, 4, 15, 23, 0))
+        self.assertEqual(body["arrivalTime"], "2026-04-15T23:00:00+09:00")
+
+    def test_non_transit_request_omits_arrival_time(self):
+        future = self.fixed_now + timedelta(hours=3)
+        for mode in ("driving", "walking"):
+            with self.subTest(mode=mode):
+                response = self._routes_response({"routes": [{"duration": "1800s"}]})
+                with self._patch_context(), patch.dict(
+                    "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=False
+                ), patch.object(maps_service.urllib.request, "urlopen", return_value=response) as m:
+                    maps_service._GoogleMapsProvider().calculate("Home", "Office", mode, future)
+                self.assertNotIn("arrivalTime", json.loads(m.call_args.args[0].data.decode("utf-8")))
+
+    def test_cache_key_ignores_arrival_time(self):
+        for hours in (3, 5):
+            self._post_body("transit", self.fixed_now + timedelta(hours=hours))
+        cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(cache), 1)
+
     def test_get_travel_time_uses_google_routes_api_and_writes_cache(self):
         response = self._routes_response({"routes": [{"duration": "2100s"}]})
 

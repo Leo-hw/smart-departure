@@ -11,6 +11,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, Optional
 
 from core.route_guide import RouteGuide, RouteSegment
@@ -38,6 +39,7 @@ _KAKAO_DIRECTIONS_ENDPOINT = "https://apis-navi.kakaomobility.com/v1/directions"
 _CACHE_PATH = Path(".runtime") / "travel_cache.json"
 _CACHE_TTL = timedelta(hours=6)
 _DEFAULT_TRAVEL_TIME_MINUTES = 30
+_KST = ZoneInfo("Asia/Seoul")
 
 
 @dataclass(frozen=True)
@@ -127,15 +129,23 @@ def _select_provider(transport_mode: str):
 class _BaseProvider:
     provider_name = "google"
 
-    def calculate(self, origin: str, destination: str, transport_mode: str) -> TravelResult:
+    def calculate(
+        self, origin: str, destination: str, transport_mode: str,
+        arrival_time: datetime | None = None,
+    ) -> TravelResult:
         raise NotImplementedError
 
 
 class _GoogleMapsProvider(_BaseProvider):
     provider_name = "google"
 
-    def calculate(self, origin: str, destination: str, transport_mode: str) -> TravelResult:
-        fetched = self._fetch_route_from_api(origin, destination, transport_mode)
+    def calculate(
+        self, origin: str, destination: str, transport_mode: str,
+        arrival_time: datetime | None = None,
+    ) -> TravelResult:
+        fetched = self._fetch_route_from_api(
+            origin, destination, transport_mode, arrival_time
+        )
         if fetched is not None:
             duration_minutes, route_guide = fetched
             _write_cache(origin, destination, transport_mode, duration_minutes)
@@ -164,6 +174,7 @@ class _GoogleMapsProvider(_BaseProvider):
 
     def _fetch_route_from_api(
         self, origin: str, destination: str, transport_mode: str,
+        arrival_time: datetime | None = None,
     ) -> tuple[int, RouteGuide | None] | None:
         api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
         if not api_key:
@@ -176,6 +187,10 @@ class _GoogleMapsProvider(_BaseProvider):
             "languageCode": "ko",
             "regionCode": "KR",
         }
+        if transport_mode == "transit" and arrival_time is not None:
+            target = arrival_time if arrival_time.tzinfo else arrival_time.replace(tzinfo=_KST)
+            if target > _utcnow():
+                body["arrivalTime"] = target.astimezone(_KST).isoformat()
         request = urllib.request.Request(
             _GOOGLE_ROUTES_ENDPOINT,
             data=json.dumps(body).encode("utf-8"),
@@ -264,7 +279,10 @@ def _parse_google_transit_guide(route: dict[str, Any]) -> RouteGuide | None:
 class _KakaoMapsProvider(_BaseProvider):
     provider_name = "kakao"
 
-    def calculate(self, origin: str, destination: str, transport_mode: str) -> TravelResult:
+    def calculate(
+        self, origin: str, destination: str, transport_mode: str,
+        arrival_time: datetime | None = None,
+    ) -> TravelResult:
         duration_minutes = self._fetch_duration_from_api(origin, destination)
         if duration_minutes is not None:
             _write_cache(origin, destination, transport_mode, duration_minutes)
@@ -364,7 +382,10 @@ class _KakaoMapsProvider(_BaseProvider):
         return payload if isinstance(payload, dict) else None
 
 
-def get_travel_time(origin: str, destination: str, transport_mode: str) -> TravelResult:
+def get_travel_time(
+    origin: str, destination: str, transport_mode: str,
+    arrival_time: datetime | None = None,
+) -> TravelResult:
     """Return travel time information for the given transport mode."""
     provider = _select_provider(transport_mode)
-    return provider.calculate(origin, destination, transport_mode)
+    return provider.calculate(origin, destination, transport_mode, arrival_time)

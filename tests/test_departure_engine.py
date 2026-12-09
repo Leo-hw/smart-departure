@@ -77,7 +77,7 @@ class DepartureEngineTests(unittest.TestCase):
         )
         durations = {self.regression_event.location: 20, later_event.location: 45}
 
-        def travel_result(origin, destination, transport_mode):
+        def travel_result(origin, destination, transport_mode, arrival_time=None):
             return TravelResult(
                 duration_minutes=durations[destination], is_estimated=False, provider="google"
             )
@@ -137,7 +137,9 @@ class DepartureEngineTests(unittest.TestCase):
         self.assertEqual(decision.departure_time, datetime(2026, 4, 16, 14, 15, tzinfo=KST))
         self.assertTrue(decision.should_alert)
         self.assertFalse(decision.is_estimated)
-        mock_get_travel_time.assert_called_once_with("Seoul Station", "Gangnam", "transit")
+        mock_get_travel_time.assert_called_once_with(
+            "Seoul Station", "Gangnam", "transit", arrival_time=datetime(2026, 4, 16, 15, 0, tzinfo=KST)
+        )
 
     def test_build_departure_decisions_prefers_transport_override(self):
         event = CalendarEvent(

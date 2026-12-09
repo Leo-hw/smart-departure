@@ -48,7 +48,9 @@ def build_departure_decisions(
     for event in events:
         transport_mode = event.transport_override or default_transport
         buffer_minutes = int(transport_settings.get(transport_mode, {}).get("buffer_minutes", 0))
-        travel_result = get_travel_time(home_address, event.location, transport_mode)
+        travel_result = get_travel_time(
+            home_address, event.location, transport_mode, arrival_time=event.start_time
+        )
         departure_time = event.start_time - timedelta(
             minutes=travel_result.duration_minutes + buffer_minutes
         )

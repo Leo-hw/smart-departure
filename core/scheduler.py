@@ -11,11 +11,17 @@ from zoneinfo import ZoneInfo
 
 from core.calendar_service import CalendarEvent, get_upcoming_events
 from core.departure_engine import DepartureDecision, build_departure_decisions
+from core.maps_service import _DEFAULT_TRAVEL_TIME_MINUTES
 from core.route_guide import RouteGuide
 
 KST = ZoneInfo("Asia/Seoul")
 SCHEDULE_TODAY_PATH = Path(".runtime") / "schedule_today.json"
 SNAPSHOT_VERSION = 3
+
+# 추측 기반 임계값(settings 키 아님). 새 값이 기준의 1.5배와 +30분을 모두 넘으면 이상치.
+_TRANSIT_OUTLIER_RATIO = 1.5
+_TRANSIT_OUTLIER_MARGIN_MINUTES = 30
+_TRANSIT_FIRST_LOOKUP_CAP_MINUTES = 120
 
 
 @dataclass(frozen=True)
@@ -158,6 +164,13 @@ def build_daily_plans(
     return plans
 
 
+def _is_transit_outlier(value: int, baseline: int) -> bool:
+    return (
+        value > baseline * _TRANSIT_OUTLIER_RATIO
+        and value > baseline + _TRANSIT_OUTLIER_MARGIN_MINUTES
+    )
+
+
 def _stable_transit_minutes(
     decision: DepartureDecision, prior: SchedulePlan | None
 ) -> tuple[int, int | None, bool]:
@@ -172,11 +185,29 @@ def _stable_transit_minutes(
         and prior.provider == decision.provider
     )
     trusted = prior.trusted_travel_minutes if same_trip else None
-    if decision.travel_source == "api" and not decision.is_estimated:
-        trusted = max(trusted or 0, decision.travel_minutes)
-
-    effective = trusted if trusted is not None else decision.travel_minutes
     estimated = decision.is_estimated or decision.travel_source != "api"
+    fallback_minutes: int | None = None
+    if decision.travel_source == "api" and not decision.is_estimated:
+        new = decision.travel_minutes
+        if trusted is None:
+            if new > _TRANSIT_FIRST_LOOKUP_CAP_MINUTES:
+                estimated = True
+                fallback_minutes = _DEFAULT_TRAVEL_TIME_MINUTES
+            else:
+                trusted = new
+        elif _is_transit_outlier(new, trusted):
+            pass  # 튄 값은 trusted에 반영하지 않는다
+        elif _is_transit_outlier(trusted, new):
+            trusted = new  # 이미 고정된 비정상 trusted 복구
+        else:
+            trusted = max(trusted, new)
+
+    if trusted is not None:
+        effective = trusted
+    elif fallback_minutes is not None:
+        effective = fallback_minutes
+    else:
+        effective = decision.travel_minutes
     return effective, trusted, estimated
 
 
