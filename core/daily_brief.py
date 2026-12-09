@@ -21,6 +21,18 @@ KST = ZoneInfo("Asia/Seoul")
 DEFAULT_TIMEOUT_SECONDS = 90
 
 
+SAFE_REASONS = frozenset({
+    "disabled", "invalid_command", "exit_nonzero", "invalid_response", "not_ok",
+    "invalid_text", "timeout", "invalid_json", "command_error", "calendar_error",
+})
+
+
+def morning_failure_text(reason: object) -> str:
+    """Fixed-format failure notice; only allow-listed reason labels are included."""
+    label = reason if isinstance(reason, str) and reason in SAFE_REASONS else "unknown"
+    return f"smart-departure 아침 브리프 실패: {label}"
+
+
 def outfit_enabled() -> bool:
     return bool(os.environ.get("OUTFIT_BRIEF_CMD", "").strip())
 

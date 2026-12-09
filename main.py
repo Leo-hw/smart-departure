@@ -16,6 +16,7 @@ from core.daily_brief import (
     due_trip_briefs,
     is_trip,
     morning_brief_wanted,
+    morning_failure_text,
     morning_is_due,
     outfit_enabled,
     packing_is_due,
@@ -44,6 +45,29 @@ RUNTIME_DIR = BASE_DIR / ".runtime"
 def ensure_runtime_dir() -> None:
     """Create local runtime storage for schedules, dedup, and caches."""
     RUNTIME_DIR.mkdir(exist_ok=True)
+
+
+def _day_candidate(prefix: str, now: datetime) -> PlainTextAlert:
+    key = f"{prefix}:{now.date().isoformat()}"
+    return PlainTextAlert(
+        event_id=key,
+        dedup_key=key,
+        event_start=datetime.combine(
+            now.date() + timedelta(days=1), time.min, tzinfo=now.tzinfo
+        ),
+        text="",
+    )
+
+
+def _failure_notice(
+    now: datetime, settings: dict[str, Any], reason: str
+) -> PlainTextAlert | None:
+    """Once-per-day failure notice with its own dedup key (never the brief key)."""
+    candidate = _day_candidate("brief-fail:day", now)
+    pending, _ = filter_pending_decisions([candidate], settings=settings)
+    if not pending:
+        return None
+    return replace(candidate, text=morning_failure_text(reason))
 
 
 def _trip_brief(
@@ -85,6 +109,7 @@ def _trip_brief(
 def main() -> int:
     settings = None
     outfit_skips: list[str] = []
+    morning_skips: list[str] = []
     try:
         load_dotenv_file()
         settings = load_settings()
@@ -101,31 +126,40 @@ def main() -> int:
             mark_skipped_deliveries(sealed_alerts, settings=settings)
         extras: dict[str, str] = {}
         morning_alerts: list[PlainTextAlert] = []
-        if outfit_enabled():
-            now = datetime.now(ZoneInfo("Asia/Seoul"))
+        now = datetime.now(ZoneInfo("Asia/Seoul"))
+        morning_due = morning_is_due(now, settings)
+        if not outfit_enabled():
+            if morning_due:
+                morning_skips.append("outfit_disabled")
+        else:
             trip_today, trip_alert = _trip_brief(now, settings, outfit_skips)
             if trip_alert is not None:
                 morning_alerts.append(trip_alert)
+            if morning_due and trip_today:
+                morning_skips.append("trip_brief_today")
             prep_pending = any(alert.alert_type == "prep" for alert in pending_alerts)
-            if prep_pending or morning_is_due(now, settings):
+            if prep_pending or morning_due:
                 try:
                     day_events = get_day_events(now.date())
                 except Exception:
                     outfit_skips.append("calendar_error")
                     day_events = None
+                    if morning_due and not trip_today:
+                        pending_briefs, _ = filter_pending_decisions(
+                            [_day_candidate("brief:day", now)], settings=settings
+                        )
+                        notice = (
+                            _failure_notice(now, settings, "calendar_error")
+                            if pending_briefs else None
+                        )
+                        if notice is not None:
+                            morning_alerts.append(notice)
                 if day_events is not None:
                     if prep_pending:
                         try:
-                            day_key = f"brief:day:{now.date().isoformat()}"
-                            candidate = PlainTextAlert(
-                                event_id=day_key,
-                                dedup_key=day_key,
-                                event_start=datetime.combine(
-                                    now.date() + timedelta(days=1), time.min, tzinfo=now.tzinfo
-                                ),
-                                text="",
+                            _, already = filter_pending_decisions(
+                                [_day_candidate("brief:day", now)], settings=settings
                             )
-                            _, already = filter_pending_decisions([candidate], settings=settings)
                             extras, reasons = prepare_alert_extras(
                                 pending_alerts, day_events, plans, settings, now.date(),
                                 morning_sent=bool(already),
@@ -133,34 +167,29 @@ def main() -> int:
                             outfit_skips.extend(reasons)
                         except Exception:
                             outfit_skips.append("request_error")
-                    if (
-                        not trip_today
-                        and morning_brief_wanted(now.date(), day_events, plans, settings)
-                        and morning_is_due(now, settings)
-                    ):
-                        day_key = f"brief:day:{now.date().isoformat()}"
-                        candidate = PlainTextAlert(
-                            event_id=day_key,
-                            dedup_key=day_key,
-                            event_start=datetime.combine(
-                                now.date() + timedelta(days=1), time.min, tzinfo=now.tzinfo
-                            ),
-                            text="",
-                        )
-                        pending_briefs, _ = filter_pending_decisions([candidate], settings=settings)
-                        if pending_briefs:
-                            text, _, reason = call_day_brief(
-                                day_request(now.date(), day_events, plans, settings, include_commute=True)
+                    if morning_due and not trip_today:
+                        if not morning_brief_wanted(now.date(), day_events, plans, settings):
+                            morning_skips.append("events_present_no_commute")
+                        else:
+                            candidate = _day_candidate("brief:day", now)
+                            pending_briefs, _ = filter_pending_decisions(
+                                [candidate], settings=settings
                             )
-                            if reason:
-                                outfit_skips.append(reason)
-                            elif text:
-                                morning_alerts.append(PlainTextAlert(
-                                    event_id=day_key,
-                                    dedup_key=day_key,
-                                    event_start=candidate.event_start,
-                                    text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
-                                ))
+                            if not pending_briefs:
+                                morning_skips.append("already_sent")
+                            else:
+                                text, _, reason = call_day_brief(
+                                    day_request(now.date(), day_events, plans, settings, include_commute=True)
+                                )
+                                if reason:
+                                    outfit_skips.append(reason)
+                                    notice = _failure_notice(now, settings, reason)
+                                    if notice is not None:
+                                        morning_alerts.append(notice)
+                                elif text:
+                                    morning_alerts.append(replace(
+                                        candidate, text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
+                                    ))
         deliveries = send_notifications(
             [*pending_alerts, *morning_alerts], settings=settings, extras=extras
         )
@@ -224,6 +253,8 @@ def main() -> int:
     print(f"Notifications attempted: {len(deliveries)}")
     for reason in outfit_skips:
         print(f"[smart-departure] outfit=skipped reason={reason}")
+    for reason in morning_skips:
+        print(f"[smart-departure] morning=skipped reason={reason}")
     failed_deliveries = [item for item in deliveries if not item.success]
     if failed_deliveries:
         for delivery in failed_deliveries:
