@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -176,6 +178,58 @@ class SchedulerTests(unittest.TestCase):
 
     def _transit_event(self):
         return CalendarEvent("test", "Gangnam", datetime(2026, 4, 19, 19, 0, tzinfo=KST), "event-1")
+
+    def _lookup_logged(self, event, minutes, prior=()):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            plans = self._lookup(event, minutes, prior)
+        return plans, buf.getvalue()
+
+    def test_outlier_rejection_logs_guard_line(self):
+        event = self._transit_event()
+        prior = self._lookup(event, 26)
+        plans, log = self._lookup_logged(event, 134, prior)
+        self.assertEqual(plans[0].travel_minutes, 26)
+        self.assertEqual(plans[0].current_travel_minutes, 134)
+        self.assertEqual(len(log.splitlines()), 1)
+        self.assertIn("[smart-departure] transit-guard: action=rejected new=134 trusted=26 event=", log)
+
+    def test_first_lookup_cap_logs_guard_line(self):
+        event = self._transit_event()
+        plans, log = self._lookup_logged(event, 134)
+        self.assertEqual(plans[0].travel_minutes, 30)
+        self.assertTrue(plans[0].is_estimated)
+        self.assertIn("action=capped new=134 trusted=none", log)
+
+    def test_trusted_recovery_logs_guard_line(self):
+        event = self._transit_event()
+        pinned = SchedulePlan(**{**vars(self._lookup(event, 26)[0]), "trusted_travel_minutes": 134})
+        plans, log = self._lookup_logged(event, 26, [pinned])
+        self.assertEqual(plans[0].trusted_travel_minutes, 26)
+        self.assertIn("action=recovered new=26 trusted=134", log)
+
+    def test_normal_paths_emit_no_guard_log(self):
+        event = self._transit_event()
+        _, log = self._lookup_logged(event, 40, self._lookup(event, 26))
+        self.assertEqual(log, "")
+        _, log = self._lookup_logged(event, 26, self._lookup(event, 26))
+        self.assertEqual(log, "")
+        _, log = self._lookup_logged(event, 30)  # 첫 조회 정상
+        self.assertEqual(log, "")
+        with patch("core.scheduler.build_departure_decisions", return_value=[self._decision(event, 134, transport="driving")]):
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                build_daily_plans(self.settings, now=self.now, events=[event])
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_guard_log_has_no_event_identifiers(self):
+        event = self._transit_event()
+        _, log = self._lookup_logged(event, 134, self._lookup(event, 26))
+        _, log2 = self._lookup_logged(event, 134)
+        for text in (log, log2):
+            self.assertNotIn("event-1", text)
+            self.assertNotIn("Gangnam", text)
+            self.assertNotIn("test", text.replace("transit-guard", ""))
 
     def test_transit_outlier_does_not_become_trusted(self):
         event = self._transit_event()

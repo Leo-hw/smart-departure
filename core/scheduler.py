@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -171,6 +173,18 @@ def _is_transit_outlier(value: int, baseline: int) -> bool:
     )
 
 
+def _log_transit_guard(
+    action: str, new: int, trusted: int | None, event_id: str
+) -> None:
+    event_hash = hashlib.sha1(event_id.encode("utf-8")).hexdigest()[:8]
+    trusted_label = "none" if trusted is None else str(trusted)
+    print(
+        f"[smart-departure] transit-guard: action={action} new={new} "
+        f"trusted={trusted_label} event={event_hash}",
+        file=sys.stderr,
+    )
+
+
 def _stable_transit_minutes(
     decision: DepartureDecision, prior: SchedulePlan | None
 ) -> tuple[int, int | None, bool]:
@@ -191,13 +205,16 @@ def _stable_transit_minutes(
         new = decision.travel_minutes
         if trusted is None:
             if new > _TRANSIT_FIRST_LOOKUP_CAP_MINUTES:
+                _log_transit_guard("capped", new, trusted, decision.event.event_id)
                 estimated = True
                 fallback_minutes = _DEFAULT_TRAVEL_TIME_MINUTES
             else:
                 trusted = new
         elif _is_transit_outlier(new, trusted):
-            pass  # 튄 값은 trusted에 반영하지 않는다
+            # 튄 값은 trusted에 반영하지 않는다
+            _log_transit_guard("rejected", new, trusted, decision.event.event_id)
         elif _is_transit_outlier(trusted, new):
+            _log_transit_guard("recovered", new, trusted, decision.event.event_id)
             trusted = new  # 이미 고정된 비정상 trusted 복구
         else:
             trusted = max(trusted, new)

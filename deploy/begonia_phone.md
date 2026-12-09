@@ -29,6 +29,7 @@ GitHub Actions 워크플로·cron-job.org 외부 트리거는 쓰지 않는다(T
 systemctl --user list-timers smart-departure.timer          # 다음/직전 실행
 journalctl --user -u smart-departure -n 30 --no-pager       # 최근 로그
 journalctl --user -u smart-departure --since today | grep -E "plan event|due|attempted|Failed"
+journalctl --user -u smart-departure --since today | grep transit-guard   # 이동시간 이상치 방지 판정
 systemctl --user start smart-departure.service              # 지금 1회 실행
 systemctl --user stop smart-departure.timer                 # 일시 중지 (disable 하면 재부팅 후에도 꺼짐)
 cat ~/apps/smart-departure/.runtime/sent_alerts.json        # 보낸 알림 기록
