@@ -126,6 +126,7 @@ def main() -> int:
             mark_skipped_deliveries(sealed_alerts, settings=settings)
         extras: dict[str, str] = {}
         morning_alerts: list[PlainTextAlert] = []
+        morning_brief_key: str | None = None
         now = datetime.now(ZoneInfo("Asia/Seoul"))
         morning_due = morning_is_due(now, settings)
         if not outfit_enabled():
@@ -187,6 +188,7 @@ def main() -> int:
                                     if notice is not None:
                                         morning_alerts.append(notice)
                                 elif text:
+                                    morning_brief_key = candidate.dedup_key
                                     morning_alerts.append(replace(
                                         candidate, text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
                                     ))
@@ -251,6 +253,11 @@ def main() -> int:
     print(f"Dedup skipped events: {len(dedup_skipped_alerts)}")
     print(f"Sealed prep alerts: {len(sealed_alerts)}")
     print(f"Notifications attempted: {len(deliveries)}")
+    if morning_brief_key is not None:
+        for delivery in deliveries:
+            if delivery.dedup_key == morning_brief_key:
+                status = "sent" if delivery.success else "delivery_failed"
+                print(f"[smart-departure] morning={status} channel={delivery.channel}")
     for reason in outfit_skips:
         print(f"[smart-departure] outfit=skipped reason={reason}")
     for reason in morning_skips:

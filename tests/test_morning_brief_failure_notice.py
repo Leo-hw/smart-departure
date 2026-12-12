@@ -55,7 +55,8 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
         self.sent: list[PlainTextAlert] = []
 
     def run_main(self, *, now=NOW, events=None, calendar_error=False, trip_today=False,
-                 mode="ok", settings=None, timeout=None):
+                 mode="ok", settings=None, timeout=None, delivery_error=None,
+                 expected_code=0):
         settings = settings or self.settings
         events = [] if events is None else events
         sent = self.sent
@@ -63,8 +64,13 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
         def fake_send(decisions, settings=None, extras=None):
             items = list(decisions)
             sent.extend(items)
-            return [NotificationDelivery("discord", i.event_id, True, dedup_key=i.dedup_key)
-                    for i in items]
+            return [
+                NotificationDelivery(
+                    "discord", item.event_id, delivery_error is None,
+                    error=delivery_error, dedup_key=item.dedup_key,
+                )
+                for item in items
+            ]
 
         out, err = io.StringIO(), io.StringIO()
         with ExitStack() as stack:
@@ -98,7 +104,7 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
             enter(redirect_stdout(out))
             enter(redirect_stderr(err))
             code = entrypoint.main()
-        self.assertEqual(code, 0)
+        self.assertEqual(code, expected_code)
         return out.getvalue(), err.getvalue()
 
     def texts(self):
@@ -128,9 +134,11 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 self.dedup_path = Path(tmp) / "sent_alerts.json"
                 self.sent.clear()
-                self.run_main(mode=mode, timeout=0.2 if mode == "sleep" else None)
+                out, err = self.run_main(mode=mode, timeout=0.2 if mode == "sleep" else None)
                 self.assertEqual(self.notices(), [NOTICE + reason])
                 self.assertFalse(any(i.dedup_key == DAY_KEY for i in self.sent))
+                self.assertNotIn("morning=sent", out + err)
+                self.assertNotIn("morning=delivery_failed", out + err)
 
     def test_calendar_error_sends_notice(self):
         self.run_main(calendar_error=True)
@@ -214,9 +222,42 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
 
     def test_ok_path_unchanged(self):
         out, _ = self.run_main()
+        sent_line = "[smart-departure] morning=sent channel=discord"
         self.assertEqual(self.notices(), [])
         self.assertEqual([i.dedup_key for i in self.sent], [DAY_KEY])
         self.assertNotIn("morning=skipped", out)
+        self.assertEqual(out.splitlines().count(sent_line), 1)
+        self.assertTrue(self.recorded())
+
+        self.sent.clear()
+        out, _ = self.run_main(now=NOW + timedelta(minutes=5))
+        self.assertEqual(self.morning_lines(out),
+                         ["[smart-departure] morning=skipped reason=already_sent"])
+        self.assertNotIn(sent_line, out)
+        self.assertEqual(self.sent, [])
+
+    def test_discord_delivery_failure_retries_within_morning_window(self):
+        out, err = self.run_main(
+            delivery_error=f"{SECRET_URL} {FAKE_TITLE}", expected_code=1,
+        )
+        failed_line = "[smart-departure] morning=delivery_failed channel=discord"
+        self.assertEqual(out.splitlines().count(failed_line), 1)
+        self.assertNotIn("morning=sent", out)
+        self.assertIn("[smart-departure] delivery failed: channel=discord event_id=", err)
+        self.assertIn("error=send_failed", err)
+        self.assertEqual([item.dedup_key for item in self.sent], [DAY_KEY])
+        for private_text in (SECRET_URL, FAKE_TITLE, self.sent[0].text):
+            self.assertNotIn(private_text, out + err)
+        self.assertFalse(self.recorded())
+
+        self.sent.clear()
+        out, err = self.run_main(now=NOW + timedelta(minutes=5))
+        self.assertEqual([item.dedup_key for item in self.sent], [DAY_KEY])
+        self.assertEqual(
+            out.splitlines().count("[smart-departure] morning=sent channel=discord"), 1,
+        )
+        self.assertNotIn(failed_line, out)
+        self.assertEqual(err, "")
         self.assertTrue(self.recorded())
 
 
