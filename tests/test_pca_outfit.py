@@ -189,7 +189,7 @@ class PcaOutfitTests(unittest.TestCase):
         with patch.object(pca, "PCA_TIMEOUT_SECONDS", 0.3):
             self.requests.clear()
             with patch(
-                "core.notifier.pca_sent", side_effect=lambda *a: pca.pca_sent(*a)
+                "core.notifier.pca_sent", side_effect=lambda *a, **k: pca.pca_sent(*a, **k)
             ):
                 result = self._send([_brief()], mode="ok")
         self.assertTrue(result[0].success)
@@ -249,6 +249,55 @@ class PcaOutfitTests(unittest.TestCase):
             self.requests[0].full_url, url + "&wait=true"
         )
         self.assertEqual(len(self._calls("sent")), 1)
+
+    def test_budget_exhausted_skips_subprocess(self):
+        with patch.dict(os.environ, {"PCA_CMD": "fake"}), patch(
+            "core.pca.subprocess.run"
+        ) as run, patch("core.pca.time.monotonic", return_value=100.0):
+            self.assertEqual(
+                pca.pca_allow("e", deadline=99.0), (None, None, "budget_exhausted")
+            )
+            self.assertEqual(pca.pca_sent("r", "m", "c", deadline=99.0), "budget_exhausted")
+        run.assert_not_called()
+
+    def test_budget_exhausted_still_sends_without_sent(self):
+        ticks = iter([0.0, 1.0])
+
+        def fake_clock():
+            return next(ticks, 1000.0)
+
+        alerts = [_brief("brief:day:a"), _brief("brief:day:b")]
+        with patch("core.notifier.time.monotonic", side_effect=fake_clock), patch(
+            "core.pca.time.monotonic", side_effect=fake_clock
+        ):
+            result = self._send(alerts)
+        self.assertEqual(len(result), 2)
+        self.assertTrue(all(d.success for d in result))
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_remaining_budget_shrinks_timeout(self):
+        with patch.dict(os.environ, {"PCA_CMD": "fake"}), patch(
+            "core.pca.subprocess.run", side_effect=subprocess.TimeoutExpired("x", 1)
+        ) as run, patch("core.pca.time.monotonic", return_value=100.0):
+            pca.pca_allow("e", deadline=103.0)
+            self.assertLessEqual(run.call_args.kwargs["timeout"], 3)
+            pca.pca_allow("e", deadline=200.0)
+            self.assertEqual(run.call_args.kwargs["timeout"], 10)
+
+    def test_allow_false_prep_two_channels_drops_body_everywhere(self):
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}):
+            result = self._send(
+                [_prep()], channels=("discord", "telegram"), mode="deny",
+                extras=self._prep_extras(), response=_Resp(200, b'{"ok": true}'),
+            )
+        self.assertEqual(len(result), 2)
+        self.assertTrue(all(d.success for d in result))
+        self.assertTrue(all(d.dedup_key == _prep().dedup_key for d in result))
+        self.assertEqual(len(self.requests), 2)
+        for request in self.requests:
+            self.assertNotIn(BODY, request.data.decode())
+            self.assertNotIn("wait", request.full_url)
+        self.assertEqual(self._calls("sent"), [])
 
 
 if __name__ == "__main__":

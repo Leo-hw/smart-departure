@@ -85,8 +85,9 @@ export TELEGRAM_CHAT_ID='your-telegram-chat-id'
 - CLI 실패나 시간 초과는 기존 준비 알림을 막지 않습니다. 한 실행의 CLI 호출 총 시간 예산은 90초이며 원문 에러·요청 데이터는 로그에 남기지 않습니다.
 - 개인 비서(PCA) 연동은 기본 꺼짐입니다. `.env`에 `PCA_CMD`를 지정하면 코디 알림(아침·여행 브리프, 코디 본문이 붙는 준비 알림)만 대상으로 합니다. 출발·출발 갱신·실패 알림은 호출하지 않습니다.
   - 발송 전 `$PCA_CMD allow`를 알림당 한 번 호출합니다. stdin JSON은 `kind`, `entity_id`, `topic`, `priority`뿐이고 응답은 `{"allow": bool, "rec_id": str}`입니다. `allow:false`이면 브리프는 보내지 않고, 준비 알림은 코디 본문만 뺍니다.
+  - 브리프 `allow:false`는 dedup에 기록되지 않아 아침 구간 안에서 5분마다 `allow`를 다시 호출합니다. PCA가 같은 `entity_id`에 같은 답을 준다는 전제입니다. 준비 알림은 `allow:false`여도 모든 채널에 코디 본문만 빼고 발송되며 dedup에는 정상 기록됩니다.
   - Discord 전송 성공 후 응답의 메시지 id가 있으면 `$PCA_CMD sent`에 `{"rec_id","message_id","channel"}`을 줍니다. 이 경우에만 웹훅에 `wait=true`가 붙습니다. Telegram은 `sent`를 호출하지 않습니다.
-  - 각 호출은 shell 없이 실행하며 10초 제한이 있습니다. 실패(비정상 종료·시간 초과·잘못된 응답)해도 알림은 그대로 나가고, `sent`만 생략됩니다. 메시지 본문과 웹훅 URL은 PCA에 전달하지 않습니다.
+  - 각 호출은 shell 없이 실행하며 10초 제한이 있고, 한 실행의 PCA 호출 전체 시간 예산은 30초입니다. 예산이 소진되면 이후 호출은 실행하지 않고 실패로 처리합니다. 실패(비정상 종료·시간 초과·잘못된 응답)해도 알림은 그대로 나가고, `sent`만 생략됩니다. 메시지 본문과 웹훅 URL은 PCA에 전달하지 않습니다.
 - weather-outfit-bot CLI와 폰 실키 확인은 짝 저장소 배포 후 별도로 수행합니다. 로컬 테스트는 `tests/fixtures/fake_outfit_brief.py`만 사용합니다.
 
 ## Dedup

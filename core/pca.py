@@ -11,11 +11,13 @@ import logging
 import os
 import shlex
 import subprocess
+import time
 from typing import Any
 
 from core.privacy import short_id
 
 PCA_TIMEOUT_SECONDS = 10
+PCA_TOTAL_BUDGET_SECONDS = 30
 LOGGER = logging.getLogger(__name__)
 
 
@@ -23,18 +25,27 @@ def pca_enabled() -> bool:
     return bool(os.environ.get("PCA_CMD", "").strip())
 
 
-def _call(subcommand: str, request: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+def _call(
+    subcommand: str, request: dict[str, Any], deadline: float | None = None
+) -> tuple[dict[str, Any] | None, str | None]:
     """Run ``$PCA_CMD <subcommand>`` with one JSON on stdin; return (response, reason)."""
     try:
         command = shlex.split(os.environ.get("PCA_CMD", "").strip())
         if not command:
             return None, "command_error"
+        timeout = PCA_TIMEOUT_SECONDS
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, "budget_exhausted"
+            if remaining < PCA_TIMEOUT_SECONDS:
+                timeout = remaining
         result = subprocess.run(
             [*command, subcommand],
             input=json.dumps(request, ensure_ascii=False),
             text=True,
             capture_output=True,
-            timeout=PCA_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
         if result.returncode != 0:
@@ -54,12 +65,17 @@ def _call(subcommand: str, request: dict[str, Any]) -> tuple[dict[str, Any] | No
 
 
 def pca_allow(
-    entity_id: str, topic: str = "outfit", priority: str = "normal"
+    entity_id: str,
+    topic: str = "outfit",
+    priority: str = "normal",
+    *,
+    deadline: float | None = None,
 ) -> tuple[bool | None, str | None, str | None]:
     """Return (allow, rec_id, failure_reason). allow is None when the call failed."""
     response, reason = _call(
         "allow",
         {"kind": "outfit_alert", "entity_id": entity_id, "topic": topic, "priority": priority},
+        deadline,
     )
     if reason is None:
         allow = response.get("allow") if response is not None else None
@@ -72,9 +88,13 @@ def pca_allow(
     return None, None, reason
 
 
-def pca_sent(rec_id: str, message_id: str, channel: str) -> str | None:
+def pca_sent(
+    rec_id: str, message_id: str, channel: str, *, deadline: float | None = None
+) -> str | None:
     """Record a delivered message. Return a failure reason, or None on success."""
-    _, reason = _call("sent", {"rec_id": rec_id, "message_id": message_id, "channel": channel})
+    _, reason = _call(
+        "sent", {"rec_id": rec_id, "message_id": message_id, "channel": channel}, deadline
+    )
     if reason:
         LOGGER.warning("PCA sent failed (%s) for %s", reason, short_id(rec_id))
     return reason

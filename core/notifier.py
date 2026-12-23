@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,7 +15,7 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from core.departure_engine import DepartureDecision
-from core.pca import pca_allow, pca_enabled, pca_sent
+from core.pca import PCA_TOTAL_BUDGET_SECONDS, pca_allow, pca_enabled, pca_sent
 from core.privacy import safe_exception_label
 from core.route_guide import RouteGuide
 from core.scheduler import SchedulePlan, ScheduledAlert
@@ -65,6 +66,12 @@ def send_notifications(
         return []
 
     deliveries: list[NotificationDelivery] = []
+    pca_deadline: float | None = None
+    if pca_enabled():
+        try:
+            pca_deadline = time.monotonic() + PCA_TOTAL_BUDGET_SECONDS
+        except Exception:
+            pca_deadline = None
     for decision in decisions:
         if isinstance(decision, PlainTextAlert):
             message = decision.text
@@ -76,7 +83,7 @@ def send_notifications(
         rec_id: str | None = None
         entity_id = _pca_entity_id(decision, extra) if pca_enabled() else None
         if entity_id is not None:
-            allow, rec_id, _reason = pca_allow(entity_id)
+            allow, rec_id, _reason = pca_allow(entity_id, deadline=pca_deadline)
             if allow is False:
                 if isinstance(decision, PlainTextAlert):
                     continue
@@ -92,7 +99,12 @@ def send_notifications(
             if channel == "discord" and rec_id:
                 delivery = _send_discord(decision, channel_message, runtime_settings, wait=True)
                 if delivery.success and delivery.message_id and delivery.discord_channel_id:
-                    pca_sent(rec_id, delivery.message_id, delivery.discord_channel_id)
+                    pca_sent(
+                        rec_id,
+                        delivery.message_id,
+                        delivery.discord_channel_id,
+                        deadline=pca_deadline,
+                    )
             else:
                 delivery = _send_channel(channel, decision, channel_message, runtime_settings)
             deliveries.append(delivery)
