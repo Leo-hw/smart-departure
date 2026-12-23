@@ -363,6 +363,41 @@ class MapsServiceTests(unittest.TestCase):
     def test_kakao_transit_minutes_uses_first_recommended_route(self):
         self.assertEqual(maps_service._parse_kakao_transit_minutes(self._kakao_transit(3600, 3300)), 60)
 
+    def test_kakao_transit_parser_is_not_wired_into_production(self):
+        # T-049c에서 파서를 운영에 연결하면 이 테스트를 의도적으로 갱신해야 한다.
+        root = Path(maps_service.__file__).resolve().parent.parent
+        files = sorted((root / "core").glob("*.py")) + [root / "main.py"]
+        hits = []
+        for path in files:
+            if not path.exists():
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "_parse_kakao_transit_minutes" in line:
+                    hits.append((path.name, line.strip()))
+        self.assertEqual(len(hits), 1, hits)
+        name, line = hits[0]
+        self.assertEqual(name, "maps_service.py")
+        self.assertTrue(line.startswith("def _parse_kakao_transit_minutes"), line)
+
+    def test_kakao_transit_minutes_ignores_extra_fields(self):
+        payload = {
+            "status": "OK",
+            "routes": [
+                {"properties": {
+                    "totalTime": 3600 if i == 0 else 3300,
+                    "totalDistance": 12000,
+                    "fare": 1500,
+                    "transfers": 1,
+                    "type": "BUS_AND_SUBWAY",
+                }}
+                for i in range(15)
+            ],
+        }
+        parse = maps_service._parse_kakao_transit_minutes
+        self.assertEqual(parse(payload), 60)
+        del payload["status"]
+        self.assertEqual(parse(payload), 60)
+
     def test_kakao_transit_minutes_floors_seconds(self):
         parse = maps_service._parse_kakao_transit_minutes
         self.assertEqual(parse(self._kakao_transit(3599)), 59)

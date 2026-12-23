@@ -279,7 +279,7 @@ def _parse_google_transit_guide(route: dict[str, Any]) -> RouteGuide | None:
 def _parse_kakao_transit_minutes(payload: Any) -> int | None:
     """Kakao 대중교통 응답의 추천 경로(routes[0]) 소요 시간을 분으로 바꾼다.
 
-    운영 코드에서는 아직 호출하지 않는다(T-049-1). 형식이 어긋나면 None.
+    운영 코드에서는 아직 호출하지 않는다(T-049a). 형식이 어긋나면 None.
     routes[0]이 잘못돼도 다른 경로로 넘어가지 않는다.
     """
     if not isinstance(payload, dict):
