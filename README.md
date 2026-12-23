@@ -14,6 +14,7 @@ Google Calendar 일정과 지도 API를 기반으로 당일 알림 계획을 계
 - 채널별 환경변수
   - Discord 사용 시: `DISCORD_WEBHOOK_URL`
   - Telegram 사용 시: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
+- 선택 환경변수: `OUTFIT_BRIEF_CMD`, `OUTFIT_BRIEF_CWD`, `WORK_ADDRESS`, `PCA_CMD` (이름 목록은 [`.env.example`](./.env.example) 참고)
 
 ## Notification Channels
 
@@ -82,6 +83,10 @@ export TELEGRAM_CHAT_ID='your-telegram-chat-id'
 - 실제 수신은 CLI 응답과 전송 성공 여부에 달려 있습니다. 전송 성공이 기록된 짐 알림과 해당 날짜의 여행 아침 브리프는 다시 보내지 않습니다.
 - `commute.enabled` 기본값은 `false`입니다. 켜고 선택 환경변수 `WORK_ADDRESS`에 값을 지정하면 `commute.weekdays`에 해당하는 날의 전체 브리프에 `leave`~`return` 구간(기본 월~금 08:20~19:00 KST)을 포함합니다.
 - CLI 실패나 시간 초과는 기존 준비 알림을 막지 않습니다. 한 실행의 CLI 호출 총 시간 예산은 90초이며 원문 에러·요청 데이터는 로그에 남기지 않습니다.
+- 개인 비서(PCA) 연동은 기본 꺼짐입니다. `.env`에 `PCA_CMD`를 지정하면 코디 알림(아침·여행 브리프, 코디 본문이 붙는 준비 알림)만 대상으로 합니다. 출발·출발 갱신·실패 알림은 호출하지 않습니다.
+  - 발송 전 `$PCA_CMD allow`를 알림당 한 번 호출합니다. stdin JSON은 `kind`, `entity_id`, `topic`, `priority`뿐이고 응답은 `{"allow": bool, "rec_id": str}`입니다. `allow:false`이면 브리프는 보내지 않고, 준비 알림은 코디 본문만 뺍니다.
+  - Discord 전송 성공 후 응답의 메시지 id가 있으면 `$PCA_CMD sent`에 `{"rec_id","message_id","channel"}`을 줍니다. 이 경우에만 웹훅에 `wait=true`가 붙습니다. Telegram은 `sent`를 호출하지 않습니다.
+  - 각 호출은 shell 없이 실행하며 10초 제한이 있습니다. 실패(비정상 종료·시간 초과·잘못된 응답)해도 알림은 그대로 나가고, `sent`만 생략됩니다. 메시지 본문과 웹훅 URL은 PCA에 전달하지 않습니다.
 - weather-outfit-bot CLI와 폰 실키 확인은 짝 저장소 배포 후 별도로 수행합니다. 로컬 테스트는 `tests/fixtures/fake_outfit_brief.py`만 사용합니다.
 
 ## Dedup

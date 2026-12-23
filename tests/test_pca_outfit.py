@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from core import pca
+from core.notifier import PlainTextAlert, send_notifications
+from core.scheduler import SchedulePlan, ScheduledAlert
+
+KST = ZoneInfo("Asia/Seoul")
+FIXTURE = Path(__file__).parent / "fixtures" / "fake_pca.py"
+WEBHOOK = "https://discord.test/api/webhooks/1/fake-token"
+BODY = "가짜 코디 본문"
+EVENT_ID = "fake-event-secret-id"
+
+
+class _Resp:
+    def __init__(self, status=204, body=b""):
+        self.status, self.body = status, body
+
+    def read(self):
+        if self.status == 204:
+            raise AssertionError("HTTP 204 response body must not be read")
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+
+def _brief(key="brief:day:2026-12-23"):
+    return PlainTextAlert("brief-day", key, datetime(2026, 12, 23, 8, 0, tzinfo=KST), "가짜 아침 브리프")
+
+
+def _prep():
+    plan = SchedulePlan(
+        event_id=EVENT_ID, summary="가짜 일정", location="가짜 장소",
+        event_start=datetime(2026, 12, 23, 15, 0, tzinfo=KST), travel_minutes=30,
+        is_estimated=False, departure_time=datetime(2026, 12, 23, 14, 20, tzinfo=KST),
+        prep_alert_time=datetime(2026, 12, 23, 13, 30, tzinfo=KST),
+        transport_mode="transit", provider="google", buffer_minutes=10,
+    )
+    return ScheduledAlert("prep", plan.prep_alert_time, plan)
+
+
+def _departure():
+    prep = _prep()
+    return ScheduledAlert("departure", prep.plan.departure_time, prep.plan)
+
+
+class PcaOutfitTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log = Path(tmp.name) / "calls.jsonl"
+        self.requests = []
+
+    def _env(self, mode="ok", cmd=True, webhook=WEBHOOK):
+        values = {"DISCORD_WEBHOOK_URL": webhook, "FAKE_PCA_MODE": mode, "FAKE_PCA_LOG": str(self.log)}
+        if cmd:
+            values["PCA_CMD"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FIXTURE))}"
+        return patch.dict(os.environ, values, clear=False)
+
+    def _send(self, alerts, channels=("discord",), response=None, mode="ok", cmd=True, extras=None, webhook=WEBHOOK):
+        response = response or _Resp(200, json.dumps({"id": "m1", "channel_id": "c1"}).encode())
+
+        def fake_urlopen(request, timeout=10):
+            self.requests.append(request)
+            return response
+
+        settings = {"notification": {"enabled_channels": list(channels)}}
+        env = self._env(mode, cmd, webhook)
+        if not cmd:
+            env = patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": webhook, "PCA_CMD": ""})
+        with env, patch("core.notifier.urllib.request.urlopen", side_effect=fake_urlopen):
+            return send_notifications(alerts, settings, extras)
+
+    def _calls(self, sub=None):
+        if not self.log.exists():
+            return []
+        rows = [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [r for r in rows if sub is None or r["sub"] == sub]
+
+    def _prep_extras(self):
+        return {_prep().dedup_key: BODY}
+
+    def test_unset_pca_cmd_identical(self):
+        with patch("core.pca.subprocess.run") as run:
+            result = self._send([_brief()], response=_Resp(204), cmd=False)
+            result += self._send([_prep()], response=_Resp(204), cmd=False, extras=self._prep_extras())
+        run.assert_not_called()
+        self.assertTrue(all(d.success for d in result))
+        self.assertEqual([r.full_url for r in self.requests], [WEBHOOK, WEBHOOK])
+
+    def test_allow_true_then_sent_with_ids(self):
+        result = self._send([_brief()])
+        self.assertTrue(result[0].success)
+        self.assertEqual(len(self.requests), 1)
+        self.assertIn("wait=true", self.requests[0].full_url)
+        self.assertEqual(len(self._calls("allow")), 1)
+        sent = self._calls("sent")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["input"], {"rec_id": "rec-1", "message_id": "m1", "channel": "c1"})
+
+    def test_allow_false_blocks_brief(self):
+        result = self._send([_brief()], mode="deny")
+        self.assertEqual(result, [])
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_allow_false_prep_alert_drops_extra_only(self):
+        result = self._send([_prep()], mode="deny", extras=self._prep_extras(), response=_Resp(204))
+        self.assertEqual(len(result), 1)
+        self.assertTrue(result[0].success)
+        self.assertEqual(len(self.requests), 1)
+        self.assertNotIn(BODY, self.requests[0].data.decode())
+        self.assertNotIn("wait", self.requests[0].full_url)
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_allow_exit_nonzero_still_sends_no_sent(self):
+        result = self._send([_brief()], mode="exit")
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(result[0].success)
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_allow_timeout_still_sends(self):
+        with patch.object(pca, "PCA_TIMEOUT_SECONDS", 0.3):
+            result = self._send([_brief()], mode="sleep")
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(result[0].success)
+        self.assertEqual(self._calls("sent"), [])
+        with patch(
+            "core.pca.subprocess.run", side_effect=subprocess.TimeoutExpired("x", 10)
+        ), patch.dict(os.environ, {"PCA_CMD": "fake"}):
+            self.assertEqual(pca.pca_allow("e"), (None, None, "timeout"))
+
+    def test_allow_invalid_json_or_missing_fields_still_sends(self):
+        for mode in ("broken", "missing"):
+            with self.subTest(mode=mode):
+                self.requests.clear()
+                result = self._send([_brief()], mode=mode)
+                self.assertEqual(len(self.requests), 1)
+                self.assertTrue(result[0].success)
+                self.assertEqual(self._calls("sent"), [])
+
+    def test_reason_labels(self):
+        with patch.dict(os.environ, {"PCA_CMD": "/nonexistent/fake-pca"}):
+            self.assertEqual(pca.pca_allow("e")[2], "command_error")
+        with self._env("broken"):
+            self.assertEqual(pca.pca_allow("e")[2], "invalid_json")
+            self.assertEqual(pca.pca_sent("r", "m", "c"), "invalid_json")
+        with self._env("missing"):
+            self.assertEqual(pca.pca_allow("e")[2], "invalid_response")
+        with self._env("exit"):
+            self.assertEqual(pca.pca_allow("e")[2], "exit_nonzero")
+
+    def test_missing_message_id_or_channel_skips_sent(self):
+        for body in ({"channel_id": "c1"}, {"id": "m1"}, ["x"], "garbage"):
+            with self.subTest(body=body):
+                self.requests.clear()
+                resp = _Resp(200, body.encode() if isinstance(body, str) else json.dumps(body).encode())
+                result = self._send([_brief()], response=resp)
+                self.assertEqual(len(self.requests), 1)
+                self.assertTrue(result[0].success)
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_missing_rec_id_skips_sent(self):
+        result = self._send([_brief()], mode="no_rec_id")
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(result[0].success)
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_sent_failure_does_not_resend_or_fail_delivery(self):
+        result = self._send([_brief()], mode="sent_fail")
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(result[0].success)
+        self.assertEqual(result[0].dedup_key, "brief:day:2026-12-23")
+        with patch.object(pca, "PCA_TIMEOUT_SECONDS", 0.3):
+            self.requests.clear()
+            with patch(
+                "core.notifier.pca_sent", side_effect=lambda *a: pca.pca_sent(*a)
+            ):
+                result = self._send([_brief()], mode="ok")
+        self.assertTrue(result[0].success)
+
+    def test_non_outfit_alerts_never_call_pca(self):
+        alerts = [_departure(), _prep(), _brief("brief-fail:day:2026-12-23")]
+        update = ScheduledAlert("departure_update", _prep().plan.departure_time, _prep().plan)
+        alerts.append(update)
+        with patch("core.pca.subprocess.run") as run:
+            result = self._send(alerts, response=_Resp(204), extras={})
+        run.assert_not_called()
+        self.assertEqual(len(result), 4)
+        self.assertEqual([r.full_url for r in self.requests], [WEBHOOK] * 4)
+        self.assertEqual(self._calls(), [])
+
+    def test_entity_id_stable_and_private(self):
+        extras = self._prep_extras()
+        self._send([_prep(), _prep(), _brief()], extras=extras)
+        allows = self._calls("allow")
+        self.assertEqual(len(allows), 3)
+        self.assertEqual(allows[0]["input"]["entity_id"], allows[1]["input"]["entity_id"])
+        self.assertTrue(allows[0]["input"]["entity_id"].startswith("outfit-prep:"))
+        self.assertNotIn(EVENT_ID, json.dumps(allows))
+        self.assertEqual(allows[2]["input"]["entity_id"], "brief:day:2026-12-23")
+        self.assertEqual(
+            set(allows[0]["input"]), {"kind", "entity_id", "topic", "priority"}
+        )
+
+    def test_pca_inputs_exclude_text_and_webhook(self):
+        with patch("core.pca.subprocess.run", wraps=subprocess.run) as run:
+            self._send([_brief(), _prep()], extras=self._prep_extras())
+        self.assertTrue(run.called)
+        for call in run.call_args_list:
+            dump = json.dumps(call.args[0]) + call.kwargs["input"]
+            for secret in (WEBHOOK, "fake-token", "가짜 아침 브리프", BODY, "가짜 일정", EVENT_ID):
+                self.assertNotIn(secret, dump)
+            self.assertTrue(call.kwargs["capture_output"])
+            self.assertEqual(call.kwargs["timeout"], 10)
+            self.assertNotIn("shell", call.kwargs)
+        for row in self._calls():
+            self.assertNotIn(WEBHOOK, json.dumps(row))
+
+    def test_telegram_only_calls_allow_not_sent(self):
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}):
+            result = self._send(
+                [_brief()], channels=("telegram",), response=_Resp(200, b'{"ok": true}')
+            )
+        self.assertTrue(result[0].success)
+        self.assertEqual(len(self._calls("allow")), 1)
+        self.assertEqual(self._calls("sent"), [])
+        self.assertNotIn("wait", self.requests[0].full_url)
+
+    def test_wait_true_preserves_existing_query(self):
+        url = WEBHOOK + "?thread_id=99"
+        self._send([_brief()], webhook=url)
+        self.assertEqual(
+            self.requests[0].full_url, url + "&wait=true"
+        )
+        self.assertEqual(len(self._calls("sent")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

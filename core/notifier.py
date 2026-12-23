@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,6 +14,7 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from core.departure_engine import DepartureDecision
+from core.pca import pca_allow, pca_enabled, pca_sent
 from core.privacy import safe_exception_label
 from core.route_guide import RouteGuide
 from core.scheduler import SchedulePlan, ScheduledAlert
@@ -38,6 +41,8 @@ class NotificationDelivery:
     success: bool
     error: str | None = None
     dedup_key: str | None = None
+    message_id: str | None = None
+    discord_channel_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,15 @@ def send_notifications(
         else:
             message = format_departure_message(decision)
         extra = (extras or {}).get(_extract_dedup_key(decision))
+        rec_id: str | None = None
+        entity_id = _pca_entity_id(decision, extra) if pca_enabled() else None
+        if entity_id is not None:
+            allow, rec_id, _reason = pca_allow(entity_id)
+            if allow is False:
+                if isinstance(decision, PlainTextAlert):
+                    continue
+                extra = None  # prep alert still goes out, without the outfit body
+                rec_id = None
         separator = "\n\n"
         for channel in enabled_channels:
             channel_extra = extra
@@ -75,8 +89,28 @@ def send_notifications(
                 remaining = DISCORD_CONTENT_LIMIT - len(message) - len(separator)
                 channel_extra = channel_extra[:max(0, remaining)]
             channel_message = message + separator + channel_extra if channel_extra else message
-            deliveries.append(_send_channel(channel, decision, channel_message, runtime_settings))
+            if channel == "discord" and rec_id:
+                delivery = _send_discord(decision, channel_message, runtime_settings, wait=True)
+                if delivery.success and delivery.message_id and delivery.discord_channel_id:
+                    pca_sent(rec_id, delivery.message_id, delivery.discord_channel_id)
+            else:
+                delivery = _send_channel(channel, decision, channel_message, runtime_settings)
+            deliveries.append(delivery)
     return deliveries
+
+
+def _pca_entity_id(
+    decision: ScheduledAlert | DepartureDecision | PlainTextAlert, extra: str | None
+) -> str | None:
+    """Return a private, stable PCA entity id for outfit alerts; None for all others."""
+    if isinstance(decision, PlainTextAlert):
+        if decision.dedup_key.startswith("brief:"):
+            return decision.dedup_key
+        return None
+    if isinstance(decision, ScheduledAlert) and extra:
+        digest = hashlib.sha256(decision.dedup_key.encode("utf-8")).hexdigest()[:16]
+        return f"outfit-prep:{digest}"
+    return None
 
 
 def format_departure_message(decision: DepartureDecision) -> str:
@@ -296,8 +330,11 @@ def _send_discord(
     decision: ScheduledAlert | DepartureDecision | PlainTextAlert,
     message: str,
     settings: dict[str, Any],
+    wait: bool = False,
 ) -> NotificationDelivery:
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL")
+    if wait and webhook_url:
+        webhook_url = _with_wait_param(webhook_url)
     username = str(settings.get("notification", {}).get("discord", {}).get("username", "smart-departure"))
     payload = {
         "content": message[:DISCORD_CONTENT_LIMIT],
@@ -309,7 +346,30 @@ def _send_discord(
         channel="discord",
         event_id=_extract_event_id(decision),
         dedup_key=_extract_dedup_key(decision),
+        read_ids=wait,
     )
+
+
+def _with_wait_param(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k != "wait"]
+    query.append(("wait", "true"))
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+
+def _read_discord_ids(response: Any) -> tuple[str | None, str | None]:
+    """Best-effort parse of Discord's wait=true body; never raises."""
+    try:
+        body = json.loads(response.read().decode("utf-8"))
+        if not isinstance(body, dict):
+            return None, None
+        ids = []
+        for key in ("id", "channel_id"):
+            value = body.get(key)
+            ids.append(value if isinstance(value, str) and value else None)
+        return ids[0], ids[1]
+    except Exception:
+        return None, None
 
 
 def _send_telegram(
@@ -341,6 +401,7 @@ def _post_json(
     channel: str,
     event_id: str,
     dedup_key: str | None = None,
+    read_ids: bool = False,
 ) -> NotificationDelivery:
     if not url:
         return NotificationDelivery(
@@ -377,12 +438,17 @@ def _post_json(
                             error = "Telegram rejected the message"
                         elif ok is not True:
                             error = "Telegram returned an invalid response"
+                message_id = discord_channel_id = None
+                if read_ids and channel == "discord" and error is None and status_code != 204:
+                    message_id, discord_channel_id = _read_discord_ids(response)
                 return NotificationDelivery(
                     channel=channel,
                     event_id=event_id,
                     success=error is None,
                     error=error,
                     dedup_key=dedup_key,
+                    message_id=message_id,
+                    discord_channel_id=discord_channel_id,
                 )
             return NotificationDelivery(
                 channel=channel,
