@@ -15,7 +15,7 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from core.departure_engine import DepartureDecision
-from core.pca import PCA_TOTAL_BUDGET_SECONDS, pca_allow, pca_enabled, pca_sent
+from core.pca import PCA_DEFAULT_TOPIC, PCA_TOTAL_BUDGET_SECONDS, pca_allow, pca_enabled, pca_sent
 from core.privacy import safe_exception_label
 from core.route_guide import RouteGuide
 from core.scheduler import SchedulePlan, ScheduledAlert
@@ -83,7 +83,7 @@ def send_notifications(
         rec_id: str | None = None
         entity_id = _pca_entity_id(decision, extra) if pca_enabled() else None
         if entity_id is not None:
-            allow, rec_id, _reason = pca_allow(entity_id, deadline=pca_deadline)
+            allow, rec_id, _reason = pca_allow(entity_id, PCA_DEFAULT_TOPIC, deadline=pca_deadline)
             if allow is False:
                 if isinstance(decision, PlainTextAlert):
                     continue
@@ -103,6 +103,7 @@ def send_notifications(
                         rec_id,
                         delivery.message_id,
                         delivery.discord_channel_id,
+                        PCA_DEFAULT_TOPIC,
                         deadline=pca_deadline,
                     )
             else:

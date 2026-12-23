@@ -13,6 +13,13 @@ if log_path:
     with open(log_path, "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"sub": sub, "argv": sys.argv[1:], "input": request}) + "\n")
 
+if sub == "sent":
+    for field in ("rec_id", "channel", "message_id", "topic"):
+        value = request.get(field) if isinstance(request, dict) else None
+        if not isinstance(value, str) or not value:
+            sys.stderr.write("invalid request: " + field + "\n")
+            raise SystemExit(2)
+
 if mode == "exit" or (mode == "sent_fail" and sub == "sent"):
     raise SystemExit(1)
 if mode == "sleep":

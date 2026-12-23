@@ -18,6 +18,7 @@ from core.privacy import short_id
 
 PCA_TIMEOUT_SECONDS = 10
 PCA_TOTAL_BUDGET_SECONDS = 30
+PCA_DEFAULT_TOPIC = "outfit"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -66,7 +67,7 @@ def _call(
 
 def pca_allow(
     entity_id: str,
-    topic: str = "outfit",
+    topic: str = PCA_DEFAULT_TOPIC,
     priority: str = "normal",
     *,
     deadline: float | None = None,
@@ -89,11 +90,18 @@ def pca_allow(
 
 
 def pca_sent(
-    rec_id: str, message_id: str, channel: str, *, deadline: float | None = None
+    rec_id: str,
+    message_id: str,
+    channel: str,
+    topic: str = PCA_DEFAULT_TOPIC,
+    *,
+    deadline: float | None = None,
 ) -> str | None:
     """Record a delivered message. Return a failure reason, or None on success."""
     _, reason = _call(
-        "sent", {"rec_id": rec_id, "message_id": message_id, "channel": channel}, deadline
+        "sent",
+        {"rec_id": rec_id, "message_id": message_id, "channel": channel, "topic": topic},
+        deadline,
     )
     if reason:
         LOGGER.warning("PCA sent failed (%s) for %s", reason, short_id(rec_id))

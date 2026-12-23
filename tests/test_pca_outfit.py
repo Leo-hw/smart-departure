@@ -111,7 +111,44 @@ class PcaOutfitTests(unittest.TestCase):
         self.assertEqual(len(self._calls("allow")), 1)
         sent = self._calls("sent")
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0]["input"], {"rec_id": "rec-1", "message_id": "m1", "channel": "c1"})
+        self.assertEqual(sent[0]["input"], {"rec_id": "rec-1", "message_id": "m1", "channel": "c1", "topic": "outfit"})
+
+    def test_sent_request_has_all_four_required_fields(self):
+        self._send([_brief()])
+        sent = self._calls("sent")
+        self.assertEqual(len(sent), 1)
+        request = sent[0]["input"]
+        self.assertEqual(set(request), {"rec_id", "message_id", "channel", "topic"})
+        self.assertEqual(request["topic"], "outfit")
+        for value in request.values():
+            self.assertIsInstance(value, str)
+            self.assertTrue(value)
+
+    def test_sent_topic_matches_allow_topic(self):
+        self._send([_brief()])
+        self._send([_prep()], extras=self._prep_extras())
+        allows, sents = self._calls("allow"), self._calls("sent")
+        self.assertEqual(len(allows), 2)
+        self.assertEqual(len(sents), 2)
+        for allow, sent in zip(allows, sents):
+            self.assertEqual(allow["input"]["topic"], sent["input"]["topic"])
+
+    def test_pca_sent_explicit_topic(self):
+        with self._env(), patch("core.pca._call", return_value=({}, None)) as call:
+            self.assertIsNone(pca.pca_sent("r", "m", "c", "x"))
+        self.assertEqual(call.call_args.args[1]["topic"], "x")
+
+    def test_fake_pca_rejects_sent_missing_field(self):
+        full = {"rec_id": "rec-1", "message_id": "m1", "channel": "c1", "topic": "outfit"}
+        with self._env():
+            response, reason = pca._call("sent", full)
+            self.assertIsNone(reason)
+            for key in full:
+                with self.subTest(missing=key):
+                    partial = {k: v for k, v in full.items() if k != key}
+                    self.assertEqual(pca._call("sent", partial), (None, "exit_nonzero"))
+                with self.subTest(empty=key):
+                    self.assertEqual(pca._call("sent", {**full, key: ""}), (None, "exit_nonzero"))
 
     def test_allow_false_blocks_brief(self):
         result = self._send([_brief()], mode="deny")
