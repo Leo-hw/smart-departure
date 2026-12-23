@@ -276,6 +276,31 @@ def _parse_google_transit_guide(route: dict[str, Any]) -> RouteGuide | None:
     return RouteGuide(tuple(segments)) if segments else None
 
 
+def _parse_kakao_transit_minutes(payload: Any) -> int | None:
+    """Kakao 대중교통 응답의 추천 경로(routes[0]) 소요 시간을 분으로 바꾼다.
+
+    운영 코드에서는 아직 호출하지 않는다(T-049-1). 형식이 어긋나면 None.
+    routes[0]이 잘못돼도 다른 경로로 넘어가지 않는다.
+    """
+    if not isinstance(payload, dict):
+        return None
+    routes = payload.get("routes")
+    if not isinstance(routes, list) or not routes:
+        return None
+    route = routes[0]
+    if not isinstance(route, dict):
+        return None
+    properties = route.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    seconds = properties.get("totalTime")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return int(seconds // 60)
+
+
 class _KakaoMapsProvider(_BaseProvider):
     provider_name = "kakao"
 

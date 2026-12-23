@@ -353,6 +353,40 @@ class MapsServiceTests(unittest.TestCase):
         self.assertIsInstance(maps_service._select_provider("transit"), maps_service._GoogleMapsProvider)
         self.assertIsInstance(maps_service._select_provider("walking"), maps_service._GoogleMapsProvider)
 
+    def test_transit_still_selects_google_provider(self):
+        self.assertIsInstance(maps_service._select_provider("transit"), maps_service._GoogleMapsProvider)
+
+    @staticmethod
+    def _kakao_transit(*totals):
+        return {"routes": [{"properties": {"totalTime": t}} for t in totals]}
+
+    def test_kakao_transit_minutes_uses_first_recommended_route(self):
+        self.assertEqual(maps_service._parse_kakao_transit_minutes(self._kakao_transit(3600, 3300)), 60)
+
+    def test_kakao_transit_minutes_floors_seconds(self):
+        parse = maps_service._parse_kakao_transit_minutes
+        self.assertEqual(parse(self._kakao_transit(3599)), 59)
+        self.assertEqual(parse(self._kakao_transit(0)), 0)
+        self.assertEqual(parse(self._kakao_transit(1830.0)), 30)
+
+    def test_kakao_transit_minutes_rejects_invalid_total_time(self):
+        parse = maps_service._parse_kakao_transit_minutes
+        for bad in (True, "3600", float("nan"), float("inf"), -60):
+            with self.subTest(total_time=bad):
+                self.assertIsNone(parse(self._kakao_transit(bad)))
+        self.assertIsNone(parse({"routes": [{"properties": {}}]}))
+
+    def test_kakao_transit_minutes_rejects_malformed_payload(self):
+        parse = maps_service._parse_kakao_transit_minutes
+        for bad in (None, [], {}, {"routes": []}, {"routes": "x"},
+                    {"routes": [None]}, {"routes": [{"properties": []}]}):
+            with self.subTest(payload=bad):
+                self.assertIsNone(parse(bad))
+
+    def test_kakao_transit_minutes_does_not_skip_to_second_route(self):
+        payload = {"routes": [{"properties": []}, {"properties": {"totalTime": 1200}}]}
+        self.assertIsNone(maps_service._parse_kakao_transit_minutes(payload))
+
     def test_driving_uses_kakao_geocoding_and_directions(self):
         responses = [
             self._json_response({"documents": [{"x": "126.9707", "y": "37.5547"}]}),
