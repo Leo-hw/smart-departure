@@ -356,6 +356,12 @@ class MapsServiceTests(unittest.TestCase):
     def test_transit_still_selects_google_provider(self):
         self.assertIsInstance(maps_service._select_provider("transit"), maps_service._GoogleMapsProvider)
 
+    def test_kakao_transit_minutes_is_unverified_note_present(self):
+        doc = maps_service._parse_kakao_transit_minutes.__doc__ or ""
+
+        self.assertIn("T-048", doc)
+        self.assertIn("미검증", doc)
+
     @staticmethod
     def _kakao_transit(*totals):
         return {"routes": [{"properties": {"totalTime": t}} for t in totals]}

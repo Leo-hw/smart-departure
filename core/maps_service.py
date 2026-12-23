@@ -281,6 +281,10 @@ def _parse_kakao_transit_minutes(payload: Any) -> int | None:
 
     운영 코드에서는 아직 호출하지 않는다(T-049a). 형식이 어긋나면 None.
     routes[0]이 잘못돼도 다른 경로로 넘어가지 않는다.
+
+    실응답 미검증 항목: 필드 근거는 T-015(2026-11-13) 기록뿐이고 실응답으로
+    확인하지 않았다. status 값은 읽지 않는다. routes[0]이 추천 경로라는 가정과
+    totalTime 단위(초)는 T-048 실측에서 확인한다. 그 전에는 틀릴 수 있다.
     """
     if not isinstance(payload, dict):
         return None
