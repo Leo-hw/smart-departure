@@ -24,6 +24,8 @@ SNAPSHOT_VERSION = 3
 _TRANSIT_OUTLIER_RATIO = 1.5
 _TRANSIT_OUTLIER_MARGIN_MINUTES = 30
 _TRANSIT_FIRST_LOOKUP_CAP_MINUTES = 120
+# 추측값: 5분 타이머 주기의 2배. 알림 창 앞에서 최소 두 번은 재조회되게 한다.
+_DEPARTURE_RECHECK_LEAD_MINUTES = 10
 
 
 @dataclass(frozen=True)
@@ -102,8 +104,10 @@ def load_or_build_daily_schedule(
         except (KeyError, TypeError, ValueError, OverflowError):
             # A malformed plan invalidates the entire snapshot.
             pass
-        if prior_plans is not None and _snapshot_is_fresh(
-            snapshot, current_time, snapshot_ttl_minutes
+        if (
+            prior_plans is not None
+            and _snapshot_is_fresh(snapshot, current_time, snapshot_ttl_minutes)
+            and not _has_plan_in_recheck_window(prior_plans, current_time, settings)
         ):
             return prior_plans
 
@@ -393,6 +397,25 @@ def _load_schedule_snapshot() -> dict[str, Any]:
     except (json.JSONDecodeError, OSError):
         return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _has_plan_in_recheck_window(
+    plans: Iterable[SchedulePlan],
+    now: datetime,
+    settings: dict[str, Any],
+) -> bool:
+    """True if any plan is near departure, so the travel time should be re-fetched."""
+    window = int(settings.get("schedule", {}).get("alert_window_minutes", 0))
+    now = _ensure_kst(now)
+    for plan in plans:
+        if now >= _ensure_kst(plan.event_start):
+            continue
+        departure = _ensure_kst(plan.departure_time)
+        start = departure - timedelta(minutes=window + _DEPARTURE_RECHECK_LEAD_MINUTES)
+        end = departure + timedelta(minutes=window)
+        if start <= now <= end:
+            return True
+    return False
 
 
 def _snapshot_is_fresh(

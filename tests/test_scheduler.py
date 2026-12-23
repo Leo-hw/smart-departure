@@ -760,6 +760,106 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(pending, [])
         self.assertEqual(skipped, [departure_alert])
 
+    def _ttl_settings(self):
+        return {**self.settings, "schedule": {**self.settings["schedule"], "snapshot_ttl_minutes": 10}}
+
+    def _write_snapshot(self, path, now):
+        path.write_text(json.dumps({
+            "date": now.date().isoformat(), "version": 3,
+            "built_at": (now - timedelta(minutes=5)).isoformat(),
+            "plans": [self._serialized_plan()],
+        }), encoding="utf-8")
+
+    def test_fresh_snapshot_is_rechecked_inside_departure_window(self):
+        now = datetime(2026, 4, 19, 14, 0, tzinfo=KST)
+        rebuilt = self._make_plan()
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = Path(tempdir) / "schedule_today.json"
+            self._write_snapshot(path, now)
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", path), patch(
+                "core.scheduler.build_daily_plans", return_value=[rebuilt]
+            ) as mock_build:
+                plans = load_or_build_daily_schedule(self._ttl_settings(), now=now)
+        mock_build.assert_called_once()
+        prior = mock_build.call_args.kwargs["prior_plans"]
+        self.assertEqual([p.event_id for p in prior], ["event-1"])
+        self.assertEqual(prior[0].departure_time, datetime(2026, 4, 19, 14, 15, tzinfo=KST))
+        self.assertEqual(plans, [rebuilt])
+
+    def test_fresh_snapshot_is_reused_outside_departure_window(self):
+        departure = datetime(2026, 4, 19, 14, 15, tzinfo=KST)
+        start = departure - timedelta(minutes=25)
+        cases = [
+            ("too early", start - timedelta(minutes=1), False),
+            ("window start inclusive", start, True),
+            ("window end inclusive", departure + timedelta(minutes=15), True),
+            ("after window", departure + timedelta(minutes=16), False),
+            ("at event start", datetime(2026, 4, 19, 15, 0, tzinfo=KST), False),
+        ]
+        for name, now, expect_rebuild in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tempdir:
+                path = Path(tempdir) / "schedule_today.json"
+                self._write_snapshot(path, now)
+                with patch("core.scheduler.SCHEDULE_TODAY_PATH", path), patch(
+                    "core.scheduler.build_daily_plans", return_value=[self._make_plan()]
+                ) as mock_build:
+                    load_or_build_daily_schedule(self._ttl_settings(), now=now)
+                self.assertEqual(mock_build.called, expect_rebuild)
+
+    def _recheck(self, first_minutes, second_minutes, event=None):
+        event = event or self._transit_event()
+        settings = self._ttl_settings()
+        t1 = datetime(2026, 4, 19, 10, 0, tzinfo=KST)
+        # event 19:00, first departure = 19:00 - (first+10): inside window at t2
+        t2 = datetime(2026, 4, 19, 19, 0, tzinfo=KST) - timedelta(minutes=first_minutes + 10 + 5)
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = Path(tempdir) / "schedule_today.json"
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", path), patch(
+                "core.scheduler._get_today_events", return_value=[event]
+            ), patch("core.scheduler.build_departure_decisions", side_effect=[
+                [self._decision(event, first_minutes)], [self._decision(event, second_minutes)],
+            ]) as mock_decisions:
+                first = load_or_build_daily_schedule(settings, now=t1)
+                # keep snapshot fresh relative to t2
+                snap = json.loads(path.read_text(encoding="utf-8"))
+                snap["built_at"] = (t2 - timedelta(minutes=5)).isoformat()
+                path.write_text(json.dumps(snap), encoding="utf-8")
+                second = load_or_build_daily_schedule(settings, now=t2)
+            self.assertEqual(mock_decisions.call_count, 2)
+        return first[0], second[0]
+
+    def test_recheck_increase_moves_departure_earlier_and_keeps_alert_key(self):
+        first, second = self._recheck(50, 58)
+        self.assertLess(second.departure_time, first.departure_time)
+        self.assertEqual(second.travel_minutes, 58)
+        self.assertEqual(second.trusted_travel_minutes, 58)
+        before = ScheduledAlert("departure", first.departure_time, first)
+        after = ScheduledAlert("departure", second.departure_time, second)
+        self.assertEqual(before.dedup_key, after.dedup_key)
+
+    def test_recheck_decrease_and_outlier_do_not_delay_departure(self):
+        first, second = self._recheck(50, 45)
+        self.assertEqual(second.departure_time, first.departure_time)
+        self.assertEqual(second.current_travel_minutes, 45)
+        first, second = self._recheck(26, 134)
+        self.assertEqual(second.trusted_travel_minutes, 26)
+        self.assertEqual(second.departure_time, first.departure_time)
+
+    def test_recheck_after_sent_departure_alert_is_not_resent(self):
+        first, second = self._recheck(50, 58)
+        sent_time = first.departure_time
+        with tempfile.TemporaryDirectory() as tempdir, patch(
+            "core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"
+        ):
+            sent = [ScheduledAlert("departure", first.departure_time, first)]
+            pending, _ = filter_pending_decisions(sent, self.settings, now=sent_time)
+            mark_successful_deliveries(pending, self.settings, now=sent_time)
+            again = [ScheduledAlert("departure", second.departure_time, second)]
+            later, skipped = filter_pending_decisions(again, self.settings, now=sent_time)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(later, [])
+        self.assertEqual(len(skipped), 1)
+
     def _serialized_plan(self):
         return {
             "event_id": "event-1",
