@@ -142,12 +142,36 @@ def _prune_expired_records(
     return active_records
 
 
+def get_sent_departure_time(
+    item: object,
+    now: datetime | None = None,
+) -> datetime | None:
+    """Return the departure time recorded when the item's alert was sent, if any."""
+    current_time = _ensure_kst(now or _current_time_kst())
+    active = _prune_expired_records(_load_sent_alerts(), current_time)
+    record = active.get(_get_dedup_key(item))
+    if not isinstance(record, dict) or record.get("status") != "sent":
+        return None
+    value = record.get("departure_time")
+    if not isinstance(value, str):
+        return None
+    try:
+        return _parse_datetime(value)
+    except ValueError:
+        return None
+
+
 def _build_record(item: object, status: str, recorded_at: datetime) -> dict[str, Any]:
-    return {
+    record = {
         "status": status,
         "sent_at": recorded_at.isoformat(),
         "event_start": _get_event_start(item).isoformat(),
     }
+    if getattr(item, "alert_type", None) == "departure":
+        departure = getattr(getattr(item, "plan", None), "departure_time", None)
+        if isinstance(departure, datetime):
+            record["departure_time"] = _ensure_kst(departure).isoformat()
+    return record
 
 
 def _current_time_kst() -> datetime:

@@ -110,6 +110,9 @@ def format_scheduled_alert_message(alert: ScheduledAlert) -> str:
     )
     late_marker = _format_late_marker(alert)
 
+    if alert.alert_type == "departure_update":
+        return _format_departure_update(alert, route_summary, guide_lines)
+
     if alert.alert_type == "prep":
         lines = [
             "🧳 준비를 시작할 시간이에요!",
@@ -135,6 +138,34 @@ def format_scheduled_alert_message(alert: ScheduledAlert) -> str:
         f"🚌 이동: {route_summary}",
         f"⏰ 출발: {alert.plan.departure_time.strftime('%Y-%m-%d %H:%M')} (버퍼 {alert.plan.buffer_minutes}분)",
         f"🧭 경로 요약: {route_summary}",
+    ]
+    return "\n".join(line for line in lines if line is not None) + (
+        "\n" + "\n".join(guide_lines) if guide_lines else ""
+    )
+
+
+def _format_departure_update(
+    alert: ScheduledAlert, route_summary: str, guide_lines: list[str]
+) -> str:
+    plan = alert.plan
+    now = alert.evaluated_at
+    fmt = "%Y-%m-%d %H:%M"
+    previous = alert.previous_departure_time
+    change = (
+        f"⏰ 출발: {previous.strftime(fmt)} → {plan.departure_time.strftime(fmt)}"
+        if previous is not None
+        else f"⏰ 출발: {plan.departure_time.strftime(fmt)}"
+    )
+    lines = [
+        "🔄 이동 시간이 늘어 출발 시각이 앞당겨졌어요",
+        "🚀 새 출발 시각이 지났어요 — 지금 바로 출발하세요!"
+        if now is not None and now >= plan.departure_time else None,
+        "",
+        f"📅 일정: {plan.summary}",
+        f"📍 장소: {plan.location}",
+        f"🕐 시작: {plan.event_start.strftime(fmt)}",
+        change,
+        f"🚌 이동: {route_summary}",
     ]
     return "\n".join(line for line in lines if line is not None) + (
         "\n" + "\n".join(guide_lines) if guide_lines else ""

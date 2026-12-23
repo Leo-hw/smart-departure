@@ -131,6 +131,37 @@ class NotifierTests(unittest.TestCase):
         self.assertIn("강남구 역삼동 OO카페", departure_message)
         self.assertIn("경로 요약", departure_message)
 
+    def _update_alert(self, now, travel=60):
+        plan = SchedulePlan(
+            event_id="event-1", summary="스터디 모임", location="강남구 역삼동 OO카페",
+            event_start=datetime(2026, 4, 16, 15, 0, tzinfo=KST), travel_minutes=travel,
+            is_estimated=False, departure_time=datetime(2026, 4, 16, 13, 50, tzinfo=KST),
+            prep_alert_time=None, transport_mode="transit", provider="google",
+            buffer_minutes=10,
+        )
+        return ScheduledAlert(
+            "departure_update", plan.departure_time, plan, evaluated_at=now,
+            previous_departure_time=datetime(2026, 4, 16, 14, 0, tzinfo=KST),
+        )
+
+    def test_departure_update_message_shows_old_and_new_departure(self):
+        text = format_scheduled_alert_message(
+            self._update_alert(datetime(2026, 4, 16, 13, 30, tzinfo=KST))
+        )
+        self.assertIn("이동 시간이 늘어 출발 시각이 앞당겨졌어요", text)
+        self.assertIn("2026-04-16 14:00 → 2026-04-16 13:50", text)
+        self.assertIn("약 60분", text)
+        self.assertNotIn("남았어요", text)
+        self.assertNotIn("지금 바로 출발", text)
+        self.assertLess(len(text), 2000)
+
+    def test_departure_update_message_when_new_departure_already_passed(self):
+        text = format_scheduled_alert_message(
+            self._update_alert(datetime(2026, 4, 16, 13, 55, tzinfo=KST))
+        )
+        self.assertIn("지금 바로 출발", text)
+        self.assertNotIn("남았어요", text)
+
     def test_prep_stage_message_names_action(self):
         plan = SchedulePlan(
             event_id="event-1", summary="면접", location="강남",

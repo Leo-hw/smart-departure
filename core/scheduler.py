@@ -5,13 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from core.calendar_service import CalendarEvent, get_upcoming_events
+from core.dedup import get_sent_departure_time
 from core.departure_engine import DepartureDecision, build_departure_decisions
 from core.maps_service import _DEFAULT_TRAVEL_TIME_MINUTES
 from core.route_guide import RouteGuide
@@ -26,6 +27,8 @@ _TRANSIT_OUTLIER_MARGIN_MINUTES = 30
 _TRANSIT_FIRST_LOOKUP_CAP_MINUTES = 120
 # 추측값: 5분 타이머 주기의 2배. 알림 창 앞에서 최소 두 번은 재조회되게 한다.
 _DEPARTURE_RECHECK_LEAD_MINUTES = 10
+# 추측값(settings 키 아님): 보낸 출발 시각보다 이만큼 이상 앞당겨지면 정정 알림 후보.
+_DEPARTURE_UPDATE_THRESHOLD_MINUTES = 10
 
 
 @dataclass(frozen=True)
@@ -69,6 +72,8 @@ class ScheduledAlert:
     evaluated_at: datetime | None = None
     stage_id: str | None = None
     stage_label: str | None = None
+    # departure_update 전용: 이전에 알린 출발 시각(동등성·dedup_key에 영향 없음)
+    previous_departure_time: datetime | None = field(default=None, compare=False)
 
     @property
     def dedup_key(self) -> str:
@@ -285,6 +290,39 @@ def get_alert_candidates(
                 )
             )
 
+    candidates.sort(key=lambda item: item.alert_time)
+    return candidates
+
+
+def get_departure_update_candidates(
+    plans: Iterable[SchedulePlan],
+    settings: dict[str, Any],
+    now: datetime | None = None,
+) -> list[ScheduledAlert]:
+    """Return one-shot correction candidates for already-sent departure alerts."""
+    current_time = _ensure_kst(now or _current_time_kst())
+    threshold = timedelta(minutes=_DEPARTURE_UPDATE_THRESHOLD_MINUTES)
+    candidates: list[ScheduledAlert] = []
+    for plan in plans:
+        if current_time >= plan.event_start:
+            continue
+        sent_alert = ScheduledAlert("departure", plan.departure_time, plan)
+        previous = get_sent_departure_time(sent_alert, now=current_time)
+        if previous is None:
+            continue
+        previous = _ensure_kst(previous)
+        if _ensure_kst(plan.departure_time) > previous - threshold:
+            continue
+        candidates.append(
+            ScheduledAlert(
+                alert_type="departure_update",
+                alert_time=plan.departure_time,
+                plan=plan,
+                classification="on_time",
+                evaluated_at=current_time,
+                previous_departure_time=previous,
+            )
+        )
     candidates.sort(key=lambda item: item.alert_time)
     return candidates
 

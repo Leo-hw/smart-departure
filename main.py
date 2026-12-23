@@ -32,6 +32,7 @@ from core.notifier import PlainTextAlert, send_failure_notification, send_notifi
 from core.privacy import safe_exception_label, short_id
 from core.scheduler import (
     get_alert_candidates,
+    get_departure_update_candidates,
     load_or_build_daily_schedule,
     select_latest_prep_alerts,
 )
@@ -116,7 +117,10 @@ def main() -> int:
         env = validate_environment(settings)
         ensure_runtime_dir()
         plans = load_or_build_daily_schedule(settings)
-        alert_candidates = get_alert_candidates(plans, settings=settings)
+        alert_candidates = [
+            *get_alert_candidates(plans, settings=settings),
+            *get_departure_update_candidates(plans, settings=settings),
+        ]
         pending_candidates, dedup_skipped_alerts = filter_pending_decisions(
             alert_candidates,
             settings=settings,

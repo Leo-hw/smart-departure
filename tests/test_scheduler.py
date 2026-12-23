@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -12,10 +13,12 @@ from zoneinfo import ZoneInfo
 
 from core.calendar_service import CalendarEvent
 from core.dedup import filter_pending_decisions, mark_successful_deliveries
+from core.dedup import mark_skipped_deliveries
 from core.departure_engine import DepartureDecision
 from core.route_guide import RouteGuide, RouteSegment
 from core.privacy import short_id
 from core.scheduler import (
+    get_departure_update_candidates,
     PrepStage,
     SchedulePlan,
     ScheduledAlert,
@@ -859,6 +862,92 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(len(pending), 1)
         self.assertEqual(later, [])
         self.assertEqual(len(skipped), 1)
+
+    def _sent_departure(self, tempdir, first, drop_time=False, skipped=False):
+        path = Path(tempdir) / "sent_alerts.json"
+        patcher = patch("core.dedup.SENT_ALERTS_PATH", path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        alert = ScheduledAlert("departure", first.departure_time, first)
+        marker = mark_skipped_deliveries if skipped else mark_successful_deliveries
+        marker([alert], self.settings, now=first.departure_time)
+        if drop_time:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for record in data.values():
+                record.pop("departure_time", None)
+            path.write_text(json.dumps(data), encoding="utf-8")
+        return alert
+
+    def _update_candidates(self, first_minutes, second_minutes, **kwargs):
+        first, second = self._recheck(first_minutes, second_minutes)
+        with tempfile.TemporaryDirectory() as tempdir:
+            self._sent_departure(tempdir, first, **kwargs)
+            now = kwargs.pop("now", None) or second.departure_time - timedelta(minutes=1)
+            return second, get_departure_update_candidates([second], self.settings, now=now)
+
+    def test_departure_update_candidate_when_departure_moves_10min_earlier(self):
+        first, second = self._recheck(50, 60)
+        self.assertEqual(first.departure_time - second.departure_time, timedelta(minutes=10))
+        with tempfile.TemporaryDirectory() as tempdir:
+            self._sent_departure(tempdir, first)
+            now = second.departure_time - timedelta(minutes=1)
+            found = get_departure_update_candidates([second], self.settings, now=now)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].alert_type, "departure_update")
+        self.assertEqual(found[0].previous_departure_time, first.departure_time)
+        self.assertTrue(found[0].dedup_key.endswith(":departure_update"))
+
+    def test_departure_update_not_created_below_threshold(self):
+        _, found = self._update_candidates(50, 59)
+        self.assertEqual(found, [])
+
+    def test_departure_update_not_created_on_decrease_or_outlier(self):
+        for pair in ((50, 45), (26, 134)):
+            with self.subTest(pair=pair):
+                _, found = self._update_candidates(*pair)
+                self.assertEqual(found, [])
+
+    def test_departure_update_requires_sent_departure_with_recorded_time(self):
+        first, second = self._recheck(50, 60)
+        now = second.departure_time - timedelta(minutes=1)
+        cases = {
+            "unsent": {},
+            "legacy_record": {"drop_time": True},
+            "skipped": {"skipped": True},
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tempdir:
+                if name == "unsent":
+                    path = Path(tempdir) / "sent_alerts.json"
+                    with patch("core.dedup.SENT_ALERTS_PATH", path):
+                        found = get_departure_update_candidates([second], self.settings, now=now)
+                else:
+                    self._sent_departure(tempdir, first, **kwargs)
+                    found = get_departure_update_candidates([second], self.settings, now=now)
+                self.assertEqual(found, [])
+        with tempfile.TemporaryDirectory() as tempdir:
+            self._sent_departure(tempdir, first)
+            found = get_departure_update_candidates(
+                [second], self.settings, now=second.event_start + timedelta(minutes=1)
+            )
+        self.assertEqual(found, [])
+
+    def test_departure_update_sent_once(self):
+        first, second = self._recheck(50, 60)
+        now = second.departure_time - timedelta(minutes=1)
+        with tempfile.TemporaryDirectory() as tempdir:
+            self._sent_departure(tempdir, first)
+            found = get_departure_update_candidates([second], self.settings, now=now)
+            pending, _ = filter_pending_decisions(found, self.settings, now=now)
+            self.assertEqual(len(pending), 1)
+            mark_successful_deliveries(pending, self.settings, now=now)
+            again = get_departure_update_candidates([second], self.settings, now=now)
+            pending, skipped = filter_pending_decisions(again, self.settings, now=now)
+            self.assertEqual((pending, len(skipped)), ([], 1))
+            later = replace(second, departure_time=second.departure_time - timedelta(minutes=10))
+            again = get_departure_update_candidates([later], self.settings, now=now)
+            pending, _ = filter_pending_decisions(again, self.settings, now=now)
+            self.assertEqual(pending, [])
 
     def _serialized_plan(self):
         return {

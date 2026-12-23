@@ -141,6 +141,51 @@ class MainPrivacyTests(unittest.TestCase):
         self.assertNotIn(self.plan.summary, output)
         self.assertNotIn(self.plan.location, output)
 
+    def test_departure_update_candidate_is_sent_and_recorded_by_key(self):
+        update = ScheduledAlert(
+            alert_type="departure_update", alert_time=self.plan.departure_time,
+            plan=self.plan, evaluated_at=self.plan.departure_time,
+        )
+        deliveries = [
+            NotificationDelivery(
+                channel="discord", event_id=self.plan.event_id, success=True,
+                dedup_key=update.dedup_key,
+            ),
+            NotificationDelivery(
+                channel="discord", event_id=self.plan.event_id, success=False,
+                error="send_failed", dedup_key=self.alert.dedup_key,
+            ),
+        ]
+        captured = {}
+
+        def fake_send(items, settings=None, extras=None):
+            captured["sent"] = list(items)
+            return deliveries
+
+        with patch.object(main, "load_dotenv_file"), patch.object(
+            main, "load_settings", return_value=self.settings
+        ), patch.object(
+            main, "validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "c"}
+        ), patch.object(main, "ensure_runtime_dir"), patch.object(
+            main, "load_or_build_daily_schedule", return_value=[self.plan]
+        ), patch.object(
+            main, "get_alert_candidates", return_value=[self.alert]
+        ), patch.object(
+            main, "get_departure_update_candidates", return_value=[update]
+        ), patch.object(
+            main, "filter_pending_decisions", side_effect=lambda items, settings: (list(items), [])
+        ), patch.object(main, "outfit_enabled", return_value=False), patch.object(
+            main, "morning_is_due", return_value=False
+        ), patch.object(main, "send_notifications", side_effect=fake_send), patch.object(
+            main, "mark_successful_deliveries"
+        ) as mark, patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
+            result = main.main()
+
+        self.assertEqual(result, 1)  # failed departure delivery -> exit 1
+        self.assertEqual(captured["sent"], [self.alert, update])
+        mark.assert_called_once()
+        self.assertEqual(mark.call_args.args[0], [update])
+
 
 if __name__ == "__main__":
     unittest.main()

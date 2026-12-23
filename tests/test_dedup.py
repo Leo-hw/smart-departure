@@ -322,5 +322,39 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(skipped, [])
 
 
+    def _plan(self):
+        return SchedulePlan(
+            event_id="event-1", summary="스터디 모임", location="강남구 역삼동 OO카페",
+            event_start=datetime(2026, 4, 16, 15, 0, tzinfo=KST), travel_minutes=35,
+            is_estimated=False, departure_time=datetime(2026, 4, 16, 14, 15, tzinfo=KST),
+            prep_alert_time=None, transport_mode="transit", provider="google",
+            buffer_minutes=10,
+        )
+
+    def _records_after(self, alerts):
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries(alerts, self.settings, now=self.now)
+        return json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
+
+    def test_departure_sent_record_stores_departure_time_only(self):
+        plan = self._plan()
+        records = self._records_after([ScheduledAlert("departure", plan.departure_time, plan)])
+        (record,) = records.values()
+        self.assertEqual(set(record), {"status", "sent_at", "event_start", "departure_time"})
+        self.assertEqual(record["departure_time"], plan.departure_time.isoformat())
+        raw = self.sent_alerts_path.read_text(encoding="utf-8")
+        for secret in ("event-1", plan.summary, plan.location):
+            self.assertNotIn(secret, raw)
+
+    def test_prep_and_plaintext_records_unchanged(self):
+        plan = self._plan()
+        prep = ScheduledAlert("prep", plan.departure_time, plan, stage_id="s", stage_label="s")
+        update = ScheduledAlert("departure_update", plan.departure_time, plan)
+        records = self._records_after([prep, update, self.decision])
+        self.assertEqual(len(records), 3)
+        for record in records.values():
+            self.assertEqual(set(record), {"status", "sent_at", "event_start"})
+
+
 if __name__ == "__main__":
     unittest.main()
