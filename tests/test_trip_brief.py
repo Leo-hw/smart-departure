@@ -290,6 +290,28 @@ class TripBriefTests(unittest.TestCase):
         self.assertTrue(sent[0].startswith("🌤️ 오늘의 날씨와 옷차림"))
         self.assertTrue(sent[1].startswith("🧳 내일 여행 짐 챙기기\n\n"))
 
+    def _pca_contexts(self, now, **kwargs):
+        real = entrypoint.send_notifications
+        with patch.object(entrypoint, "send_notifications", wraps=real) as send, patch.dict(
+            os.environ, {"FAKE_BRIEF_WEATHER_AT": "2026-12-05T08:00:00+09:00"}
+        ):
+            self.run_main(now, runs=1, **kwargs)
+        return [call.kwargs.get("pca_context") for call in send.call_args_list]
+
+    def test_main_trip_brief_summary_reaches_pca_context(self):
+        contexts = self._pca_contexts(EVENING)
+        self.assertEqual(len(contexts), 1)
+        (key, summary), = contexts[0].items()
+        self.assertTrue(key.startswith("brief:") or key.startswith("trip"))
+        self.assertEqual(summary["weather_at"], "2026-12-05T08:00:00+09:00")
+        self.assertEqual(summary["outer"], "가디건")
+
+    def test_main_morning_brief_summary_reaches_pca_context(self):
+        contexts = self._pca_contexts(MORNING, trips=())
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(list(contexts[0]), ["brief:day:2026-12-05"])
+        self.assertEqual(contexts[0]["brief:day:2026-12-05"]["feels_max"], 15)
+
     def test_main_packing_sent_once_across_runs(self):
         sent, requests, _, _ = self.run_main(EVENING)
         self.assertEqual(requests, [trip_request(TRIP, self.settings, "packing")])

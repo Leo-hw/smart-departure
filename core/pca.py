@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shlex
 import subprocess
 import time
+from datetime import datetime
 from typing import Any
 
 from core.privacy import short_id
@@ -65,19 +67,56 @@ def _call(
         return None, "command_error"
 
 
+def _is_number(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and (isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)))
+    )
+
+
+def context_from_summary(summary: Any) -> tuple[str | None, dict[str, Any] | None]:
+    """Return (context_at, sent_summary) from an outfit-brief ``summary``; invalid parts are None."""
+    if not isinstance(summary, dict):
+        return None, None
+    context_at: str | None = None
+    weather_at = summary.get("weather_at")
+    if isinstance(weather_at, str):
+        try:
+            parsed = datetime.fromisoformat(
+                weather_at[:-1] + "+00:00" if weather_at.endswith("Z") else weather_at
+            )
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None:
+            context_at = weather_at
+    sent: dict[str, Any] = {}
+    outer = summary.get("outer")
+    if isinstance(outer, str) and outer.strip():
+        sent["outer"] = outer
+    for out_key, legacy in (("feels_min_c", "feels_min"), ("feels_max_c", "feels_max")):
+        value = summary.get(out_key)
+        if value is None:
+            value = summary.get(legacy)
+        if _is_number(value):
+            sent[out_key] = value
+    return context_at, sent or None
+
+
 def pca_allow(
     entity_id: str,
     topic: str = PCA_DEFAULT_TOPIC,
     priority: str = "normal",
     *,
     deadline: float | None = None,
+    context_at: str | None = None,
 ) -> tuple[bool | None, str | None, str | None]:
     """Return (allow, rec_id, failure_reason). allow is None when the call failed."""
-    response, reason = _call(
-        "allow",
-        {"kind": "outfit_alert", "entity_id": entity_id, "topic": topic, "priority": priority},
-        deadline,
-    )
+    request: dict[str, Any] = {
+        "kind": "outfit_alert", "entity_id": entity_id, "topic": topic, "priority": priority,
+    }
+    if context_at:
+        request["context_at"] = context_at
+    response, reason = _call("allow", request, deadline)
     if reason is None:
         allow = response.get("allow") if response is not None else None
         if not isinstance(allow, bool):
@@ -96,13 +135,15 @@ def pca_sent(
     topic: str = PCA_DEFAULT_TOPIC,
     *,
     deadline: float | None = None,
+    summary: dict[str, Any] | None = None,
 ) -> str | None:
     """Record a delivered message. Return a failure reason, or None on success."""
-    _, reason = _call(
-        "sent",
-        {"rec_id": rec_id, "message_id": message_id, "channel": channel, "topic": topic},
-        deadline,
-    )
+    request: dict[str, Any] = {
+        "rec_id": rec_id, "message_id": message_id, "channel": channel, "topic": topic,
+    }
+    if summary:
+        request["summary"] = summary
+    _, reason = _call("sent", request, deadline)
     if reason:
         LOGGER.warning("PCA sent failed (%s) for %s", reason, short_id(rec_id))
     return reason

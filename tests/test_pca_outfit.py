@@ -72,7 +72,7 @@ class PcaOutfitTests(unittest.TestCase):
             values["PCA_CMD"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FIXTURE))}"
         return patch.dict(os.environ, values, clear=False)
 
-    def _send(self, alerts, channels=("discord",), response=None, mode="ok", cmd=True, extras=None, webhook=WEBHOOK):
+    def _send(self, alerts, channels=("discord",), response=None, mode="ok", cmd=True, extras=None, webhook=WEBHOOK, pca_context=None):
         response = response or _Resp(200, json.dumps({"id": "m1", "channel_id": "c1"}).encode())
 
         def fake_urlopen(request, timeout=10):
@@ -84,7 +84,7 @@ class PcaOutfitTests(unittest.TestCase):
         if not cmd:
             env = patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": webhook, "PCA_CMD": ""})
         with env, patch("core.notifier.urllib.request.urlopen", side_effect=fake_urlopen):
-            return send_notifications(alerts, settings, extras)
+            return send_notifications(alerts, settings, extras, pca_context=pca_context)
 
     def _calls(self, sub=None):
         if not self.log.exists():
@@ -268,6 +268,111 @@ class PcaOutfitTests(unittest.TestCase):
             self.assertNotIn("shell", call.kwargs)
         for row in self._calls():
             self.assertNotIn(WEBHOOK, json.dumps(row))
+
+    def _ctx(self, summary):
+        return {_brief().dedup_key: summary}
+
+    def test_allow_gets_context_at_from_summary(self):
+        for value in ("2026-12-24T08:00:00+09:00", "2026-12-24T08:00:00Z"):
+            with self.subTest(value=value):
+                self.log.unlink(missing_ok=True)
+                self._send([_brief()], pca_context=self._ctx({"weather_at": value}))
+                allows = self._calls("allow")
+                self.assertEqual(allows[0]["input"]["context_at"], value)
+
+    def test_allow_omits_context_at_when_missing_or_invalid(self):
+        for value in (None, 12345, "2026-12-24T08:00:00", "쓰레기", True, ""):
+            with self.subTest(value=value):
+                self.log.unlink(missing_ok=True)
+                self._send([_brief()], pca_context=self._ctx({"weather_at": value}))
+                self.assertNotIn("context_at", self._calls("allow")[0]["input"])
+        self.log.unlink(missing_ok=True)
+        self._send([_brief()], pca_context=self._ctx({"outer": "가디건"}))
+        self.assertNotIn("context_at", self._calls("allow")[0]["input"])
+
+    def test_sent_summary_includes_only_present_values(self):
+        self._send([_brief()], pca_context=self._ctx({"outer": "가디건", "feels_max_c": 15.5}))
+        sent = self._calls("sent")[0]["input"]
+        self.assertEqual(sent["summary"], {"outer": "가디건", "feels_max_c": 15.5})
+        self.assertNotIn("null", json.dumps(sent))
+
+    def test_sent_summary_omitted_when_no_valid_value(self):
+        cases = (
+            None, {}, {"weather_at": "2026-12-24T08:00:00+09:00"},
+            {"outer": "", "feels_min_c": True, "feels_max_c": float("nan")},
+            {"outer": None, "feels_min": float("inf"), "feels_max": None},
+        )
+        for summary in cases:
+            with self.subTest(summary=summary):
+                self.log.unlink(missing_ok=True)
+                self._send([_brief()], pca_context=self._ctx(summary) if summary is not None else None)
+                self.assertNotIn("summary", self._calls("sent")[0]["input"])
+
+    def test_summary_legacy_feels_keys_mapped(self):
+        self._send([_brief()], pca_context=self._ctx({"feels_min": 9, "feels_max": 15}))
+        self.assertEqual(
+            self._calls("sent")[0]["input"]["summary"], {"feels_min_c": 9, "feels_max_c": 15}
+        )
+
+    def test_feels_c_keys_preferred_over_legacy(self):
+        self.assertEqual(
+            pca.context_from_summary({"feels_min_c": 1, "feels_min": 2})[1], {"feels_min_c": 1}
+        )
+
+    def test_context_outdated_brief_blocked(self):
+        ctx = self._ctx({"weather_at": "2026-12-24T08:00:00+09:00", "outer": "가디건"})
+        result = self._send([_brief()], mode="outdated", pca_context=ctx)
+        self.assertEqual(result, [])
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_context_outdated_prep_drops_body_only(self):
+        ctx = {_prep().dedup_key: {"weather_at": "2026-12-24T08:00:00+09:00"}}
+        result = self._send(
+            [_prep()], mode="outdated", extras=self._prep_extras(), response=_Resp(204),
+            pca_context=ctx,
+        )
+        self.assertEqual(len(result), 1)
+        self.assertTrue(result[0].success)
+        self.assertEqual(len(self.requests), 1)
+        self.assertNotIn(BODY, self.requests[0].data.decode())
+        self.assertNotIn("wait", self.requests[0].full_url)
+        self.assertEqual(self._calls("sent"), [])
+
+    def test_no_pca_context_requests_unchanged(self):
+        self._send([_brief()])
+        self.assertEqual(
+            set(self._calls("allow")[0]["input"]), {"kind", "entity_id", "topic", "priority"}
+        )
+        self.assertEqual(
+            set(self._calls("sent")[0]["input"]), {"rec_id", "message_id", "channel", "topic"}
+        )
+
+    def test_pca_inputs_exclude_text_and_webhook_with_summary(self):
+        summary = {"weather_at": "2026-12-24T08:00:00+09:00", "outer": "가디건",
+                   "feels_min_c": 9, "feels_max_c": 15, "text": BODY, "location": "가짜 장소"}
+        ctx = {_brief().dedup_key: summary, _prep().dedup_key: summary}
+        with patch("core.pca.subprocess.run", wraps=subprocess.run) as run:
+            self._send([_brief(), _prep()], extras=self._prep_extras(), pca_context=ctx)
+        self.assertTrue(run.called)
+        for call in run.call_args_list:
+            dump = json.dumps(call.args[0]) + call.kwargs["input"]
+            for secret in (WEBHOOK, "fake-token", "가짜 아침 브리프", BODY, "가짜 일정",
+                           EVENT_ID, "가짜 장소"):
+                self.assertNotIn(secret, dump)
+
+    def test_fake_pca_rejects_bad_context_and_summary(self):
+        with self._env():
+            for sub, req in (
+                ("allow", {"context_at": "2026-12-24T08:00:00"}),
+                ("sent", {"rec_id": "r", "message_id": "m", "channel": "c", "topic": "t",
+                          "summary": {"outer": None}}),
+            ):
+                result = subprocess.run(
+                    [sys.executable, str(FIXTURE), sub], input=json.dumps(req),
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 2)
 
     def test_telegram_only_calls_allow_not_sent(self):
         with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}):

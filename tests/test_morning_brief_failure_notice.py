@@ -61,7 +61,7 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
         events = [] if events is None else events
         sent = self.sent
 
-        def fake_send(decisions, settings=None, extras=None):
+        def fake_send(decisions, settings=None, extras=None, pca_context=None):
             items = list(decisions)
             sent.extend(items)
             return [

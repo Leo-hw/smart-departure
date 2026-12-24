@@ -102,6 +102,24 @@ class MorningBriefCompactTests(unittest.TestCase):
         })
         self.assertNotIn(WORK_ADDRESS, json.dumps(request, ensure_ascii=False))
 
+    def test_prepare_alert_extras_fills_pca_context_only_for_success(self):
+        event = CalendarEvent("가상 일정", "가상 장소", NOW.replace(hour=12), "first")
+        plan = make_plan(event, 20)
+        stage = plan.stages[1]
+        alert = ScheduledAlert("prep", stage.alert_time, plan,
+                               stage_id=stage.stage_id, stage_label=stage.label)
+        for mode, expected in (("ok", {alert.dedup_key: {
+                "outer": "가디건", "feels_min": 9, "feels_max": 15}}), ("not_ok", {})):
+            with self.subTest(mode=mode), patch.dict(
+                os.environ, {"OUTFIT_BRIEF_CMD": shlex.join([sys.executable, str(FAKE_CLI)]), "FAKE_BRIEF_MODE": mode}
+            ):
+                context: dict = {}
+                result = prepare_alert_extras(
+                    [alert], [event], [plan], self.settings, NOW.date(), pca_context=context,
+                )
+                self.assertEqual(len(result), 2)
+                self.assertEqual(context, expected)
+
     def test_morning_not_sent_keeps_full_brief(self):
         extras, (_, clothing) = self.prepare_first_outing(morning_sent=False)
         self.assertIn("가짜 날씨", extras[clothing.dedup_key])

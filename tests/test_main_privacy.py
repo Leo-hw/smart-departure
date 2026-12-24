@@ -158,7 +158,7 @@ class MainPrivacyTests(unittest.TestCase):
         ]
         captured = {}
 
-        def fake_send(items, settings=None, extras=None):
+        def fake_send(items, settings=None, extras=None, pca_context=None):
             captured["sent"] = list(items)
             return deliveries
 

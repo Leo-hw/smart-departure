@@ -231,6 +231,7 @@ def prepare_alert_extras(
     day: date,
     *,
     morning_sent: bool = False,
+    pca_context: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Attach a full brief once, and a compact line to later prep stages.
 
@@ -275,6 +276,8 @@ def prepare_alert_extras(
             failures.append(reason)
         elif text:
             extras[alert.dedup_key] = text if full_brief else segment_weather_line(text, summary)
+            if pca_context is not None and summary:
+                pca_context[alert.dedup_key] = summary
     return extras, failures
 
 

@@ -16,11 +16,14 @@ if mode == "broken":
 elif mode == "not_ok":
     print(json.dumps({"version": 1, "ok": False, "text": "ignored"}))
 else:
+    summary = {"outer": "가디건", "feels_min": 9, "feels_max": 15}
+    if os.environ.get("FAKE_BRIEF_WEATHER_AT"):
+        summary["weather_at"] = os.environ["FAKE_BRIEF_WEATHER_AT"]
     print(json.dumps({
         "version": 1,
         "ok": True,
         "text": "가짜 날씨: 가벼운 외투를 준비하세요.",
-        "summary": {"outer": "가디건", "feels_min": 9, "feels_max": 15},
+        "summary": summary,
         "used_gemini": False,
         "seen_kind": request.get("kind"),
     }, ensure_ascii=False))

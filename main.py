@@ -72,7 +72,8 @@ def _failure_notice(
 
 
 def _trip_brief(
-    now: datetime, settings: dict[str, Any], outfit_skips: list[str]
+    now: datetime, settings: dict[str, Any], outfit_skips: list[str],
+    pca_context: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[bool, PlainTextAlert | None]:
     trip_today = False
     try:
@@ -93,10 +94,12 @@ def _trip_brief(
             pending_briefs, _ = filter_pending_decisions([candidate], settings=settings)
             if not pending_briefs:
                 continue
-            text, _, reason = call_day_brief(trip_request(trip, settings, mode, now.date()))
+            text, summary, reason = call_day_brief(trip_request(trip, settings, mode, now.date()))
             if reason:
                 outfit_skips.append(reason)
             elif text:
+                if pca_context is not None and summary:
+                    pca_context[key] = summary
                 header = (
                     "🧳 내일 여행 짐 챙기기" if mode == "packing" else "🧭 오늘의 여행 코디"
                 )
@@ -129,6 +132,7 @@ def main() -> int:
         if sealed_alerts:
             mark_skipped_deliveries(sealed_alerts, settings=settings)
         extras: dict[str, str] = {}
+        pca_context: dict[str, dict[str, Any]] = {}
         morning_alerts: list[PlainTextAlert] = []
         morning_brief_key: str | None = None
         now = datetime.now(ZoneInfo("Asia/Seoul"))
@@ -137,7 +141,7 @@ def main() -> int:
             if morning_due:
                 morning_skips.append("outfit_disabled")
         else:
-            trip_today, trip_alert = _trip_brief(now, settings, outfit_skips)
+            trip_today, trip_alert = _trip_brief(now, settings, outfit_skips, pca_context)
             if trip_alert is not None:
                 morning_alerts.append(trip_alert)
             if morning_due and trip_today:
@@ -167,7 +171,7 @@ def main() -> int:
                             )
                             extras, reasons = prepare_alert_extras(
                                 pending_alerts, day_events, plans, settings, now.date(),
-                                morning_sent=bool(already),
+                                morning_sent=bool(already), pca_context=pca_context,
                             )
                             outfit_skips.extend(reasons)
                         except Exception:
@@ -183,7 +187,7 @@ def main() -> int:
                             if not pending_briefs:
                                 morning_skips.append("already_sent")
                             else:
-                                text, _, reason = call_day_brief(
+                                text, summary, reason = call_day_brief(
                                     day_request(now.date(), day_events, plans, settings, include_commute=True)
                                 )
                                 if reason:
@@ -193,11 +197,14 @@ def main() -> int:
                                         morning_alerts.append(notice)
                                 elif text:
                                     morning_brief_key = candidate.dedup_key
+                                    if summary:
+                                        pca_context[candidate.dedup_key] = summary
                                     morning_alerts.append(replace(
                                         candidate, text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
                                     ))
         deliveries = send_notifications(
-            [*pending_alerts, *morning_alerts], settings=settings, extras=extras
+            [*pending_alerts, *morning_alerts], settings=settings, extras=extras,
+            pca_context=pca_context,
         )
         successful_keys = {item.dedup_key for item in deliveries if item.success}
         successful_alerts = [

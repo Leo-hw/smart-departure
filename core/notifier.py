@@ -15,7 +15,14 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from core.departure_engine import DepartureDecision
-from core.pca import PCA_DEFAULT_TOPIC, PCA_TOTAL_BUDGET_SECONDS, pca_allow, pca_enabled, pca_sent
+from core.pca import (
+    PCA_DEFAULT_TOPIC,
+    PCA_TOTAL_BUDGET_SECONDS,
+    context_from_summary,
+    pca_allow,
+    pca_enabled,
+    pca_sent,
+)
 from core.privacy import safe_exception_label
 from core.route_guide import RouteGuide
 from core.scheduler import SchedulePlan, ScheduledAlert
@@ -58,6 +65,7 @@ def send_notifications(
     decisions: Iterable[ScheduledAlert | DepartureDecision | PlainTextAlert],
     settings: dict[str, Any] | None = None,
     extras: dict[str, str] | None = None,
+    pca_context: dict[str, dict[str, Any]] | None = None,
 ) -> list[NotificationDelivery]:
     """Send alerts to all enabled channels and collect delivery results."""
     runtime_settings = settings or load_settings()
@@ -81,9 +89,14 @@ def send_notifications(
             message = format_departure_message(decision)
         extra = (extras or {}).get(_extract_dedup_key(decision))
         rec_id: str | None = None
+        context_at, sent_summary = context_from_summary(
+            (pca_context or {}).get(_extract_dedup_key(decision))
+        )
         entity_id = _pca_entity_id(decision, extra) if pca_enabled() else None
         if entity_id is not None:
-            allow, rec_id, _reason = pca_allow(entity_id, PCA_DEFAULT_TOPIC, deadline=pca_deadline)
+            allow, rec_id, _reason = pca_allow(
+                entity_id, PCA_DEFAULT_TOPIC, deadline=pca_deadline, context_at=context_at
+            )
             if allow is False:
                 if isinstance(decision, PlainTextAlert):
                     continue
@@ -105,6 +118,7 @@ def send_notifications(
                         delivery.discord_channel_id,
                         PCA_DEFAULT_TOPIC,
                         deadline=pca_deadline,
+                        summary=sent_summary,
                     )
             else:
                 delivery = _send_channel(channel, decision, channel_message, runtime_settings)
