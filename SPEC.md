@@ -156,7 +156,7 @@ transport: driving
 
 - begonia 폰의 systemd 사용자 타이머가 `main.py`를 5분마다 실행한다. GitHub Actions는 `workflow_dispatch`를 통한 수동 실행만 지원한다.
 - `shared/config/settings.yaml`의 `notification.enabled_channels`에서 Discord 웹훅(`discord`)과 Telegram(`telegram`) 중 하나 또는 둘 다 선택할 수 있다. `main()`이 설정을 전달하고 `send_notifications()`가 활성 채널마다 알림을 전송한다.
-- 대중교통 경로는 Google Routes를 사용한다. T-016 카카오 대중교통 전환은 보류 중이다. 현재 운영 단계와 티켓 상태는 [PIPELINE.md](./PIPELINE.md)를 기준으로 한다.
+- 대중교통 경로는 Google Routes를 사용한다. T-016 카카오 대중교통 전환은 보류 중이다(2026-12-24 결정: 실측 결과 없음으로 보류 확정). 현재 운영 단계와 티켓 상태는 [PIPELINE.md](./PIPELINE.md)를 기준으로 한다.
 
 ### 초기 구현 계획 이력
 
