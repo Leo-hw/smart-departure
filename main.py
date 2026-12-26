@@ -204,6 +204,7 @@ def main() -> int:
                             )
                             extras, reasons = prepare_alert_extras(
                                 remaining_alerts, day_events, plans, settings, now.date(),
+                                sealed_alerts=sealed_alerts,
                                 morning_sent=bool(already), pca_context=pca_context,
                             )
                             outfit_skips.extend(reasons)

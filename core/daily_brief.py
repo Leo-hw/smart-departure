@@ -230,6 +230,7 @@ def prepare_alert_extras(
     settings: dict[str, Any],
     day: date,
     *,
+    sealed_alerts: Iterable[ScheduledAlert] = (),
     morning_sent: bool = False,
     pca_context: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
@@ -246,6 +247,7 @@ def prepare_alert_extras(
         return {}, []
     first_outing = next((event for event in ordered_events if event.location), ordered_events[0])
     first_id = first_outing.event_id
+    target_sealed = any(brief_target(alert, first_id) for alert in sealed_alerts)
     by_id = {event.event_id: event for event in ordered_events}
     extras: dict[str, str] = {}
     failures: list[str] = []
@@ -253,7 +255,7 @@ def prepare_alert_extras(
     compact_first = morning_sent and commute_window(day, settings) is not None
     for alert in pending:
         is_first = alert.event_id == first_id
-        if is_first and not brief_target(alert, first_id):
+        if is_first and not (target_sealed or brief_target(alert, first_id)):
             continue
         full_brief = is_first and not compact_first
         if full_brief:

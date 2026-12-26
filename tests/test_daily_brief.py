@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -47,6 +48,68 @@ class DailyBriefTests(unittest.TestCase):
             "notification": {"enabled_channels": ["discord"]},
             "schedule": {"alert_window_minutes": 15},
         }
+
+    def trip_preps(self, event_id="trip", middle=False):
+        event = CalendarEvent("가상 여행", "가상 장소", NOW.replace(hour=12), event_id)
+        labels = ["짐 챙기기 시작", "최종 짐 확인"]
+        if middle:
+            labels.insert(1, "중간 확인")
+        stages = tuple(PrepStage(label, NOW + timedelta(minutes=i * 10))
+                       for i, label in enumerate(labels))
+        plan = replace(make_plan(event, 20), stages=stages)
+        alerts = [ScheduledAlert("prep", s.alert_time, plan, stage_id=s.stage_id,
+                                 stage_label=s.label) for s in stages]
+        return event, plan, alerts
+
+    def test_sealed_first_prep_transfers_full_brief_to_latest(self):
+        event, plan, (first, latest) = self.trip_preps()
+        context = {}
+        summary = {"feels_min": 9, "feels_max": 15}
+        text = "가짜 날씨\n가짜 코디"
+        with patch("core.daily_brief.call_day_brief", return_value=(text, summary, None)) as call:
+            extras, failures = prepare_alert_extras(
+                [latest], [event], [plan], self.settings, NOW.date(),
+                sealed_alerts=[first], pca_context=context,
+            )
+        call.assert_called_once()
+        self.assertEqual(failures, [])
+        self.assertEqual(extras, {latest.dedup_key: text})
+        self.assertEqual(context, {latest.dedup_key: summary})
+        with patch("core.notifier.pca_enabled", return_value=True), patch(
+            "core.notifier.pca_allow", return_value=(False, None, "deny")
+        ) as allow, patch("core.notifier._send_channel", return_value=NotificationDelivery(
+            "discord", latest.event_id, True
+        )) as send:
+            send_notifications([latest], self.settings, extras=extras, pca_context=context)
+        allow.assert_called_once()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[2], format_scheduled_alert_message(latest))
+
+    def test_unrelated_sealed_prep_does_not_transfer_brief(self):
+        event, plan, (_, middle, latest) = self.trip_preps(middle=True)
+        _, _, (other, _) = self.trip_preps("other")
+        for sealed in (other, middle):
+            with self.subTest(key=sealed.dedup_key), patch("core.daily_brief.call_day_brief") as call:
+                result = prepare_alert_extras(
+                    [latest], [event], [plan], self.settings, NOW.date(), sealed_alerts=[sealed],
+                )
+                self.assertEqual(result, ({}, []))
+                call.assert_not_called()
+
+    def test_transferred_brief_stays_compact_after_commute_morning(self):
+        event, plan, (first, latest) = self.trip_preps()
+        self.settings["commute"] = {
+            "enabled": True, "weekdays": ["mon"], "leave": "08:20", "return": "19:00",
+        }
+        summary = {"feels_min": 9, "feels_max": 15}
+        with patch.dict(os.environ, {"WORK_ADDRESS": "가상 직장"}), patch(
+            "core.daily_brief.call_day_brief", return_value=("가짜 코디", summary, None)
+        ):
+            result = prepare_alert_extras(
+                [latest], [event], [plan], self.settings, NOW.date(),
+                sealed_alerts=[first], morning_sent=True,
+            )
+        self.assertEqual(result, ({latest.dedup_key: "🌤️ 이 일정 시간대 체감 9~15°C"}, []))
 
     def test_morning_time_defaults_for_missing_or_invalid_settings(self):
         brief = self.settings["daily_brief"]

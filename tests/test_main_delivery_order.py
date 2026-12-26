@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +14,7 @@ from core import daily_brief, dedup
 from core.calendar_service import CalendarEvent
 from core.notifier import NotificationDelivery, PlainTextAlert
 from core.privacy import short_id
-from core.scheduler import SchedulePlan, ScheduledAlert
+from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
 
 
 class DeliveryOrderTests(unittest.TestCase):
@@ -90,6 +91,39 @@ class DeliveryOrderTests(unittest.TestCase):
         key = self.prep.dedup_key
         pca_context[key] = {"prep": True}
         return {key: "outfit"}, []
+
+    def trip_candidates(self):
+        stages = (PrepStage("짐 챙기기 시작", self.prep.alert_time - timedelta(minutes=5)),
+                  PrepStage("최종 짐 확인", self.prep.alert_time))
+        plan = replace(self.prep.plan, stages=stages)
+        main.load_or_build_daily_schedule.return_value = [plan]
+        self.candidates.return_value = [
+            ScheduledAlert("prep", s.alert_time, plan, stage_id=s.stage_id, stage_label=s.label)
+            for s in stages
+        ]
+        return self.candidates.return_value
+
+    def test_missed_trip_prep_sends_latest_with_outfit_once(self):
+        first, latest = self.trip_candidates()
+        text = "가짜 날씨\n가짜 코디"
+        with patch.object(daily_brief, "call_day_brief", return_value=(text, {}, None)) as call:
+            self.assertEqual(main.main(), 0)
+            self.assertEqual(self.stored()[short_id(first.dedup_key)]["status"], "skipped")
+            self.assertEqual(main.main(), 0)
+        call.assert_called_once()
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[0], [latest])
+        self.assertEqual(self.send.call_args.kwargs["extras"], {latest.dedup_key: text})
+
+    def test_sent_first_trip_prep_does_not_repeat_outfit(self):
+        first, latest = self.trip_candidates()
+        dedup.mark_successful_deliveries([first], settings={"user": {}})
+        with patch.object(daily_brief, "call_day_brief") as call:
+            self.assertEqual(main.main(), 0)
+        call.assert_not_called()
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[0], [latest])
+        self.assertEqual(self.send.call_args.kwargs["extras"], {})
 
     def test_departures_recorded_before_optional_lookups(self):
         self.updates.return_value = [self.update]
