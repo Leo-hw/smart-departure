@@ -28,9 +28,10 @@ from core.dedup import (
     mark_skipped_deliveries,
     mark_successful_deliveries,
 )
-from core.notifier import PlainTextAlert, send_failure_notification, send_notifications
+from core.notifier import NotificationDelivery, PlainTextAlert, send_failure_notification, send_notifications
 from core.privacy import safe_exception_label, short_id
 from core.scheduler import (
+    ScheduledAlert,
     get_alert_candidates,
     get_departure_update_candidates,
     load_or_build_daily_schedule,
@@ -110,6 +111,29 @@ def _trip_brief(
     return trip_today, None
 
 
+def _send_and_record(
+    alerts: list[ScheduledAlert | PlainTextAlert],
+    settings: dict[str, Any],
+    *,
+    extras: dict[str, str] | None = None,
+    pca_context: dict[str, dict[str, Any]] | None = None,
+) -> list[NotificationDelivery]:
+    if not alerts:
+        return []
+    deliveries = send_notifications(
+        alerts, settings=settings, extras=extras,
+        pca_context=pca_context,
+    )
+    successful_keys = {item.dedup_key for item in deliveries if item.success}
+    successful_alerts = [
+        alert for alert in alerts
+        if alert.dedup_key in successful_keys
+    ]
+    if successful_alerts:
+        mark_successful_deliveries(successful_alerts, settings=settings)
+    return deliveries
+
+
 def main() -> int:
     settings = None
     outfit_skips: list[str] = []
@@ -131,6 +155,15 @@ def main() -> int:
         pending_alerts, sealed_alerts = select_latest_prep_alerts(pending_candidates)
         if sealed_alerts:
             mark_skipped_deliveries(sealed_alerts, settings=settings)
+        departures = []
+        remaining_alerts = []
+        for alert in pending_alerts:
+            if alert.alert_type in ("departure", "departure_update"):
+                departures.append(alert)
+            else:
+                remaining_alerts.append(alert)
+        deliveries = _send_and_record(departures, settings)
+
         extras: dict[str, str] = {}
         pca_context: dict[str, dict[str, Any]] = {}
         morning_alerts: list[PlainTextAlert] = []
@@ -146,7 +179,7 @@ def main() -> int:
                 morning_alerts.append(trip_alert)
             if morning_due and trip_today:
                 morning_skips.append("trip_brief_today")
-            prep_pending = any(alert.alert_type == "prep" for alert in pending_alerts)
+            prep_pending = any(alert.alert_type == "prep" for alert in remaining_alerts)
             if prep_pending or morning_due:
                 try:
                     day_events = get_day_events(now.date())
@@ -170,7 +203,7 @@ def main() -> int:
                                 [_day_candidate("brief:day", now)], settings=settings
                             )
                             extras, reasons = prepare_alert_extras(
-                                pending_alerts, day_events, plans, settings, now.date(),
+                                remaining_alerts, day_events, plans, settings, now.date(),
                                 morning_sent=bool(already), pca_context=pca_context,
                             )
                             outfit_skips.extend(reasons)
@@ -202,17 +235,10 @@ def main() -> int:
                                     morning_alerts.append(replace(
                                         candidate, text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
                                     ))
-        deliveries = send_notifications(
-            [*pending_alerts, *morning_alerts], settings=settings, extras=extras,
-            pca_context=pca_context,
-        )
-        successful_keys = {item.dedup_key for item in deliveries if item.success}
-        successful_alerts = [
-            alert for alert in [*pending_alerts, *morning_alerts]
-            if alert.dedup_key in successful_keys
-        ]
-        if successful_alerts:
-            mark_successful_deliveries(successful_alerts, settings=settings)
+        deliveries.extend(_send_and_record(
+            [*remaining_alerts, *morning_alerts], settings,
+            extras=extras, pca_context=pca_context,
+        ))
     except Exception as exc:  # pragma: no cover - CLI bootstrap path
         print(
             "[smart-departure] startup failed: "

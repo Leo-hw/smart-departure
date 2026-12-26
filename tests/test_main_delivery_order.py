@@ -1,0 +1,187 @@
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import main
+from core import daily_brief, dedup
+from core.calendar_service import CalendarEvent
+from core.notifier import NotificationDelivery, PlainTextAlert
+from core.privacy import short_id
+from core.scheduler import SchedulePlan, ScheduledAlert
+
+
+class DeliveryOrderTests(unittest.TestCase):
+    def setUp(self):
+        now = datetime(2030, 1, 7, 8, tzinfo=dedup.KST)
+        plan = SchedulePlan(
+            "fake-event", "test", "test", now + timedelta(hours=1), 30,
+            False, now, now, "transit", "fake", 0,
+        )
+        self.prep = ScheduledAlert("prep", now - timedelta(minutes=1), plan, stage_id="준비 시작")
+        self.departure = ScheduledAlert("departure", now, plan)
+        self.update = ScheduledAlert("departure_update", now, plan)
+        self.trip = PlainTextAlert("trip", "fake-trip", plan.event_start, "trip")
+        self.day_key = main._day_candidate("brief:day", now).dedup_key
+        self.trace = []
+        self.failed = set()
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))) / "sent.json"
+        self.enterContext(patch.object(dedup, "SENT_ALERTS_PATH", self.path))
+        self.enterContext(patch.object(dedup, "_current_time_kst", return_value=now))
+        self.enterContext(patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": "fake-command"}, clear=True))
+        self.out = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
+        self.err = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        self.command = self.enterContext(patch("core.daily_brief.subprocess.run"))
+        self.enterContext(patch("core.daily_brief.day_request", return_value={}))
+
+        def mock(name, **kwargs):
+            return self.enterContext(patch.object(main, name, **kwargs))
+
+        mock("datetime", wraps=datetime).now.return_value = now
+        mock("load_dotenv_file")
+        mock("load_settings", return_value={"user": {}})
+        mock("validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "fake"})
+        mock("ensure_runtime_dir")
+        mock("send_failure_notification")
+        mock("load_or_build_daily_schedule", return_value=[plan])
+        self.candidates = mock("get_alert_candidates", return_value=[self.prep, self.departure])
+        self.updates = mock("get_departure_update_candidates", return_value=[])
+        mock("outfit_enabled", return_value=True)
+        self.morning = mock("morning_is_due", return_value=False)
+        mock("morning_brief_wanted", return_value=True)
+        mock("day_request", return_value={})
+        event = CalendarEvent("test", "test", plan.event_start, plan.event_id)
+
+        def lookup(label, result):
+            def run(*args, **kwargs):
+                self.trace.append(label)
+                return result
+            return run
+
+        self.trip_lookup = mock("_trip_brief", side_effect=lookup("trip", (False, None)))
+        mock("get_day_events", side_effect=lookup("events", [event]))
+        mock("call_day_brief", side_effect=lookup("brief", ("day", {"day": True}, None)))
+        self.prepare = mock("prepare_alert_extras", side_effect=daily_brief.prepare_alert_extras)
+        self.send = mock("send_notifications", side_effect=self.fake_send)
+        self.record = mock("mark_successful_deliveries", side_effect=self.save)
+
+    def fake_send(self, alerts, **kwargs):
+        self.trace.append(("send", list(alerts)))
+        return [
+            NotificationDelivery("discord", a.event_id, a.dedup_key not in self.failed,
+                                 dedup_key=a.dedup_key)
+            for a in alerts
+        ]
+
+    def save(self, alerts, settings):
+        dedup.mark_successful_deliveries(alerts, settings)
+        self.trace.append(("saved", list(alerts)))
+
+    def stored(self):
+        return json.loads(self.path.read_text())
+
+    def extras(self, alerts, *args, pca_context, **kwargs):
+        self.trace.append(("prepare", list(alerts)))
+        key = self.prep.dedup_key
+        pca_context[key] = {"prep": True}
+        return {key: "outfit"}, []
+
+    def test_departures_recorded_before_optional_lookups(self):
+        self.updates.return_value = [self.update]
+        self.morning.return_value = True
+        self.prepare.side_effect = self.extras
+        self.assertEqual(main.main(), 0)
+        early = [self.departure, self.update]
+        late = self.send.call_args.args[0]
+        self.assertEqual([a.dedup_key for a in late], [self.prep.dedup_key, self.day_key])
+        self.assertEqual(self.trace, [
+            ("send", early), ("saved", early), "trip", "events",
+            ("prepare", [self.prep]), "brief", ("send", late), ("saved", late),
+        ])
+        self.assertEqual(set(self.stored()), {short_id(a.dedup_key) for a in early + late})
+        self.assertEqual(self.send.call_args.kwargs["pca_context"], {
+            self.prep.dedup_key: {"prep": True}, self.day_key: {"day": True},
+        })
+        self.assertIn("morning=sent", self.out.getvalue())
+
+    def check_retry(self, error, reason):
+        seen = []
+
+        def fail(*args, **kwargs):
+            seen.append(self.stored())
+            raise error
+
+        if reason == "request_error":
+            self.prepare.side_effect = fail
+        else:
+            self.command.side_effect = fail
+        self.assertEqual(main.main(), 0)
+        key = short_id(self.departure.dedup_key)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][key]["status"], "sent")
+        self.assertIn("outfit=skipped reason=" + reason, self.out.getvalue())
+        self.assertEqual([c.args[0] for c in self.send.call_args_list],
+                         [[self.departure], [self.prep]])
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.stored()[key], seen[0][key])
+
+    def test_outfit_timeout_does_not_resend_departure(self):
+        self.check_retry(subprocess.TimeoutExpired("fake", 1), "timeout")
+
+    def test_outfit_exception_preserves_departure_record(self):
+        for error, reason in [(OSError(), "command_error"), (RuntimeError(), "request_error")]:
+            with self.subTest(reason=reason):
+                self.path.unlink(missing_ok=True)
+                self.send.reset_mock()
+                self.check_retry(error, reason)
+
+    def test_mixed_delivery_results_across_batches(self):
+        self.updates.return_value = [self.update]
+        self.failed.add(self.departure.dedup_key)
+        self.prepare.side_effect = self.extras
+        self.assertEqual(main.main(), 1)
+        self.assertEqual([c.args[0] for c in self.record.call_args_list],
+                         [[self.update], [self.prep]])
+        self.assertEqual(set(self.stored()), {short_id(a.dedup_key) for a in [self.update, self.prep]})
+        self.assertIn("Due alerts: 3", self.out.getvalue())
+        self.assertIn("Notifications attempted: 3", self.out.getvalue())
+        self.assertIn("delivery failed: channel=discord", self.err.getvalue())
+
+    def test_single_batch_and_empty_candidates(self):
+        def trip(now, settings, skips, context):
+            context[self.trip.dedup_key] = {"trip": True}
+            return True, self.trip
+
+        self.prepare.side_effect = self.extras
+        for name, alerts in [("departure", [self.departure]), ("prep", [self.prep]),
+                             ("trip", []), ("morning", []), ("empty", [])]:
+            with self.subTest(name=name):
+                self.path.unlink(missing_ok=True)
+                self.send.reset_mock()
+                self.record.reset_mock()
+                self.candidates.return_value = alerts
+                self.morning.return_value = name == "morning"
+                self.trip_lookup.side_effect = trip if name == "trip" else None
+                self.trip_lookup.return_value = (False, None)
+                self.assertEqual(main.main(), 0)
+                expected = [a.dedup_key for a in alerts]
+                if name == "trip":
+                    expected.append(self.trip.dedup_key)
+                if name == "morning":
+                    expected.append(self.day_key)
+                self.assertEqual(self.send.call_count, int(bool(expected)))
+                self.assertEqual(self.record.call_count, int(bool(expected)))
+                if expected:
+                    self.assertEqual([a.dedup_key for a in self.send.call_args.args[0]], expected)
+                if name in ("prep", "trip", "morning"):
+                    label = "day" if name == "morning" else name
+                    self.assertEqual(self.send.call_args.kwargs["pca_context"],
+                                     {expected[0]: {label: True}})
+                if name == "prep":
+                    self.assertEqual(self.send.call_args.kwargs["extras"], {expected[0]: "outfit"})
