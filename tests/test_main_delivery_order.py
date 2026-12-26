@@ -127,6 +127,43 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual(self.send.call_args.args[0], [latest])
         self.assertEqual(self.send.call_args.kwargs["extras"], {latest.dedup_key: text})
 
+    def test_failed_latest_trip_prep_retry_keeps_outfit(self):
+        first, latest = self.trip_candidates()
+        self.failed.add(latest.dedup_key)
+        text = "가짜 코디"
+        with patch.object(daily_brief, "call_day_brief", return_value=(text, {}, None)) as call:
+            self.assertEqual(main.main(), 1)
+            self.assertEqual(self.stored()[short_id(first.dedup_key)]["status"], "skipped")
+            self.assertNotIn(short_id(latest.dedup_key), self.stored())
+            self.failed.clear()
+            with patch.object(main, "mark_skipped_deliveries") as mark:
+                self.assertEqual(main.main(), 0)
+                mark.assert_not_called()
+            self.assertEqual(self.send.call_count, 2)
+            self.assertEqual(self.send.call_args.args[0], [latest])
+            self.assertEqual(self.send.call_args.kwargs["extras"], {latest.dedup_key: text})
+            self.assertEqual(self.stored()[short_id(latest.dedup_key)]["status"], "sent")
+            call.reset_mock()
+            self.assertEqual(main.main(), 0)
+            call.assert_not_called()
+            self.assertEqual(self.send.call_count, 2)
+
+    def test_retry_after_skipped_first_and_sent_second_does_not_repeat_outfit(self):
+        first, second = self.trip_candidates()
+        dedup.mark_skipped_deliveries([first], settings={})
+        dedup.mark_successful_deliveries([second], settings={})
+        stage = PrepStage("가짜 확인", second.alert_time + timedelta(seconds=30))
+        plan = replace(second.plan, stages=(*second.plan.stages, stage))
+        third = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
+                               stage_label=stage.label)
+        self.candidates.return_value.append(third)
+        with patch.object(daily_brief, "call_day_brief") as call:
+            self.assertEqual(main.main(), 0)
+        call.assert_not_called()
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[0], [third])
+        self.assertEqual(self.send.call_args.kwargs["extras"], {})
+
     def test_sent_first_trip_prep_does_not_repeat_outfit(self):
         first, latest = self.trip_candidates()
         dedup.mark_successful_deliveries([first], settings={"user": {}})

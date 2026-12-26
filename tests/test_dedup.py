@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from core.calendar_service import CalendarEvent
 from core.dedup import (
     filter_pending_decisions,
+    get_record_statuses,
     mark_skipped_deliveries,
     mark_successful_deliveries,
 )
@@ -45,6 +46,16 @@ class DedupTests(unittest.TestCase):
             is_estimated=False,
             provider="google",
         )
+
+    def test_record_status_returns_sent_skipped_or_none(self):
+        plan = self._plan()
+        items = [ScheduledAlert("prep", self.now, plan, stage_id=str(i)) for i in range(3)]
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries([items[0]], self.settings, now=self.now)
+            mark_skipped_deliveries([items[1]], self.settings, now=self.now)
+            self.assertEqual(get_record_statuses(items, self.now), ["sent", "skipped", None])
+            expired = plan.event_start + timedelta(minutes=60, seconds=1)
+            self.assertEqual(get_record_statuses(items, expired), [None, None, None])
 
     def test_filter_pending_decisions_skips_recently_sent_event(self):
         self.sent_alerts_path.parent.mkdir(parents=True, exist_ok=True)

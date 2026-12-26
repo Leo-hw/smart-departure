@@ -142,6 +142,15 @@ def _prune_expired_records(
     return active_records
 
 
+def get_record_statuses(
+    items: Iterable[object], now: datetime | None = None,
+) -> list[str | None]:
+    """Return active statuses in input order using one read of the dedup file."""
+    current_time = _ensure_kst(now or _current_time_kst())
+    active = _prune_expired_records(_load_sent_alerts(), current_time)
+    return [active.get(_get_dedup_key(item), {}).get("status") for item in items]
+
+
 def get_sent_departure_time(
     item: object,
     now: datetime | None = None,

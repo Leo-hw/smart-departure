@@ -25,6 +25,7 @@ from core.daily_brief import (
 )
 from core.dedup import (
     filter_pending_decisions,
+    get_record_statuses,
     mark_skipped_deliveries,
     mark_successful_deliveries,
 )
@@ -202,9 +203,19 @@ def main() -> int:
                             _, already = filter_pending_decisions(
                                 [_day_candidate("brief:day", now)], settings=settings
                             )
+                            prior_preps = [a for a in dedup_skipped_alerts if a.alert_type == "prep"]
+                            statuses = get_record_statuses(prior_preps) if prior_preps else []
+                            sent_events = {
+                                a.event_id for a, status in zip(prior_preps, statuses)
+                                if status == "sent"
+                            }
+                            carried_skipped = [
+                                a for a, status in zip(prior_preps, statuses)
+                                if status == "skipped" and a.event_id not in sent_events
+                            ]
                             extras, reasons = prepare_alert_extras(
                                 remaining_alerts, day_events, plans, settings, now.date(),
-                                sealed_alerts=sealed_alerts,
+                                sealed_alerts=[*sealed_alerts, *carried_skipped],
                                 morning_sent=bool(already), pca_context=pca_context,
                             )
                             outfit_skips.extend(reasons)
