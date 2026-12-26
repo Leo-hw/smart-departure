@@ -103,6 +103,18 @@ class DeliveryOrderTests(unittest.TestCase):
         ]
         return self.candidates.return_value
 
+    def test_prep_at_departure_sends_departure_only_and_records_skip(self):
+        now = self.prep.plan.departure_time
+        prep = replace(self.prep, evaluated_at=now)
+        departure = replace(self.departure, evaluated_at=now)
+        self.candidates.return_value = [prep, departure]
+
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.stored()[short_id(prep.dedup_key)]["status"], "skipped")
+        self.assertEqual(main.main(), 0)
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[0], [departure])
+
     def test_missed_trip_prep_sends_latest_with_outfit_once(self):
         first, latest = self.trip_candidates()
         text = "가짜 날씨\n가짜 코디"

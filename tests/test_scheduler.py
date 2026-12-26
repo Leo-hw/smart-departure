@@ -404,6 +404,53 @@ class SchedulerTests(unittest.TestCase):
             "catch_up",
         )
 
+    def test_prep_at_departure_time_is_sealed_not_sent(self):
+        plan = self._make_plan()
+        candidates = get_alert_candidates([plan], self.settings, now=plan.departure_time)
+        prep, departure = candidates
+        self.assertEqual(prep.classification, "catch_up")
+        selected, sealed = select_latest_prep_alerts(candidates)
+        self.assertEqual([a.alert_type for a in selected], ["departure"])
+        self.assertEqual(sealed, [prep])
+
+    def test_prep_stage_inside_window_is_sealed_after_departure(self):
+        plan = self._make_plan()
+        stage = PrepStage("가짜 단계", plan.departure_time - timedelta(minutes=10))
+        plan = replace(plan, stages=(stage,))
+        now = plan.departure_time + timedelta(minutes=3)
+        prep, departure = get_alert_candidates([plan], self.settings, now=now)
+        self.assertEqual(classify_alert(prep, now, self.settings), "on_time")
+        selected, sealed = select_latest_prep_alerts([prep, departure])
+        self.assertEqual(selected, [departure])
+        self.assertEqual(sealed, [prep])
+
+    def test_prep_before_departure_still_selected(self):
+        plan = self._make_plan()
+        plan = replace(plan, stages=(
+            PrepStage("가짜 첫 단계", plan.prep_alert_time),
+            PrepStage("가짜 끝 단계", plan.departure_time - timedelta(minutes=30)),
+        ))
+        now = plan.departure_time - timedelta(minutes=1)
+        older, latest, departure = get_alert_candidates([plan], self.settings, now=now)
+        selected, sealed = select_latest_prep_alerts([older, latest, departure], now=now)
+        self.assertEqual(selected, [latest, departure])
+        self.assertEqual(sealed, [older])
+
+    def test_other_event_prep_unaffected_by_departed_event(self):
+        first = replace(self._make_plan(), event_id="fake-a")
+        second = replace(first, event_id="fake-b",
+                         departure_time=first.departure_time + timedelta(minutes=30))
+        candidates = get_alert_candidates([first, second], self.settings, now=first.departure_time)
+        selected, sealed = select_latest_prep_alerts(candidates)
+        self.assertEqual([(a.event_id, a.alert_type) for a in selected],
+                         [("fake-b", "prep"), ("fake-a", "departure")])
+        self.assertEqual([(a.event_id, a.alert_type) for a in sealed], [("fake-a", "prep")])
+
+    def test_get_due_alerts_at_departure_returns_departure_only(self):
+        plan = self._make_plan()
+        due = get_due_alerts([plan], self.settings, now=plan.departure_time)
+        self.assertEqual([a.alert_type for a in due], ["departure"])
+
     def test_prep_catch_up_still_expires_at_departure_time(self):
         plan = self._make_plan()
         prep = ScheduledAlert("prep", plan.prep_alert_time, plan)

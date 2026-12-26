@@ -364,7 +364,11 @@ def select_latest_prep_alerts(
     alerts: Iterable[ScheduledAlert],
     now: datetime | None = None,
 ) -> tuple[list[ScheduledAlert], list[ScheduledAlert]]:
-    """Select the latest eligible prep per event and seal older prep stages."""
+    """Select the latest eligible prep per event and seal older prep stages.
+
+    Seal all prep alerts once the event reaches its departure time.
+    Without an evaluation time, keep the latest prep per event.
+    """
     alerts_list = list(alerts)
     selected: list[ScheduledAlert] = [alert for alert in alerts_list if alert.alert_type != "prep"]
     sealed: list[ScheduledAlert] = []
@@ -375,9 +379,19 @@ def select_latest_prep_alerts(
             prep_by_event.setdefault(alert.event_id, []).append(alert)
 
     for event_alerts in prep_by_event.values():
-        latest = max(event_alerts, key=lambda item: item.alert_time)
+        eligible = []
+        for alert in event_alerts:
+            current_time = now if now is not None else alert.evaluated_at
+            if current_time is not None and _ensure_kst(current_time) >= _ensure_kst(alert.plan.departure_time):
+                sealed.append(alert)
+            else:
+                eligible.append(alert)
+
+        if not eligible:
+            continue
+        latest = max(eligible, key=lambda item: item.alert_time)
         selected.append(latest)
-        sealed.extend(alert for alert in event_alerts if alert is not latest)
+        sealed.extend(alert for alert in eligible if alert is not latest)
 
     selected.sort(key=lambda item: item.alert_time)
     sealed.sort(key=lambda item: item.alert_time)

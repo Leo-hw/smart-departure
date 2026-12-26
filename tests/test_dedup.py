@@ -203,7 +203,26 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(skipped, [self.decision])
         self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), persisted)
 
+    def test_prep_sealed_at_departure_is_not_resent(self):
+        plan = SchedulePlan(
+            "fake-event", "test", "test", self.now + timedelta(hours=1), 30,
+            False, self.now, self.now - timedelta(hours=1), "transit", "fake", 0,
+        )
+        prep = ScheduledAlert("prep", plan.prep_alert_time, plan, classification="catch_up")
+        selected, sealed = select_latest_prep_alerts([prep], now=self.now)
+        self.assertEqual(selected, [])
+        self.assertEqual(sealed, [prep])
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_skipped_deliveries(sealed, self.settings, now=self.now)
+            pending, skipped = filter_pending_decisions([prep], self.settings, now=self.now)
+
+        self.assertEqual(pending, [])
+        self.assertEqual(skipped, [prep])
+        stored = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
+        self.assertEqual(stored[short_id(prep.dedup_key)]["status"], "skipped")
+
     def test_older_missed_prep_is_persisted_as_skipped(self):
+        now = datetime(2026, 4, 16, 14, 10, tzinfo=KST)
         plan = SchedulePlan(
             event_id="event-1",
             summary="스터디 모임",
@@ -222,7 +241,7 @@ class DedupTests(unittest.TestCase):
             datetime(2026, 4, 16, 12, 45, tzinfo=KST),
             plan,
             classification="catch_up",
-            evaluated_at=self.now,
+            evaluated_at=now,
             stage_id="early",
         )
         latest = ScheduledAlert(
@@ -230,17 +249,17 @@ class DedupTests(unittest.TestCase):
             datetime(2026, 4, 16, 13, 45, tzinfo=KST),
             plan,
             classification="catch_up",
-            evaluated_at=self.now,
+            evaluated_at=now,
             stage_id="late",
         )
 
         unrecorded = ScheduledAlert("departure", plan.departure_time, plan)
-        selected, sealed = select_latest_prep_alerts([older, latest], now=self.now)
+        selected, sealed = select_latest_prep_alerts([older, latest], now=now)
         with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
-            mark_skipped_deliveries(sealed, self.settings, now=self.now)
-            mark_successful_deliveries(selected, self.settings, now=self.now)
+            mark_skipped_deliveries(sealed, self.settings, now=now)
+            mark_successful_deliveries(selected, self.settings, now=now)
             pending, skipped = filter_pending_decisions(
-                [older, latest, unrecorded], self.settings, now=self.now,
+                [older, latest, unrecorded], self.settings, now=now,
             )
 
         persisted = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
