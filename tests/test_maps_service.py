@@ -39,6 +39,66 @@ class MapsServiceTests(unittest.TestCase):
             maps_service.get_travel_time("Home", "Office", mode, arrival_time=arrival_time)
         return json.loads(mock_urlopen.call_args.args[0].data.decode("utf-8"))
 
+    def test_google_and_kakao_share_remaining_time_across_requests(self):
+        address = {"documents": [{"x": "1", "y": "2"}]}
+        step = {"travelMode": "WALK", "distanceMeters": 120}
+        responses = iter([
+            (8, {"routes": [{"duration": "1200s", "legs": [{"steps": [step]}]}]}),
+            (2, address),
+            (3, address),
+            (1, {"routes": [{"summary": {"duration": 1980}}]}),
+        ])
+
+        def fetch(request, timeout):
+            elapsed, payload = next(responses)
+            clock.return_value += elapsed
+            return self._routes_response(payload)
+
+        with self._patch_context(), patch.dict(
+            "os.environ", GOOGLE_MAPS_API_KEY="test-key", KAKAO_REST_API_KEY="test-key"
+        ), patch("time.monotonic", return_value=100) as clock, patch(
+            "urllib.request.urlopen", side_effect=fetch
+        ) as http:
+            google = maps_service.get_travel_time("A", "B", "transit", deadline=115)
+            kakao = maps_service.get_travel_time("A", "C", "driving", deadline=115)
+            self.assertEqual([c.kwargs["timeout"] for c in http.call_args_list], [10, 7, 5, 2])
+            self.assertEqual((google.source, google.duration_minutes), ("api", 20))
+            self.assertEqual(google.route_guide.segments[0].distance_meters, 120)
+            self.assertEqual((kakao.source, kakao.duration_minutes), ("api", 33))
+            self.assertEqual(maps_service._read_fresh_cache("A", "B", "transit"), 20)
+            self.assertEqual(maps_service._read_fresh_cache("A", "C", "driving"), 33)
+
+    def test_kakao_stops_after_geocoding_exhausts_deadline(self):
+        for stages in (1, 2):
+            with self.subTest(stages=stages), self._patch_context(), patch.dict(
+                "os.environ", KAKAO_REST_API_KEY="test-key"
+            ), patch("time.monotonic", return_value=100) as clock:
+                def fetch(request, timeout):
+                    clock.return_value += 5
+                    return self._routes_response({"documents": [{"x": "1", "y": "2"}]})
+
+                if stages == 2:
+                    maps_service._write_cache("A", "B", "driving", 25)
+                with patch("urllib.request.urlopen", side_effect=fetch) as http:
+                    result = maps_service.get_travel_time("A", "B", "driving", deadline=100 + stages * 5)
+                self.assertEqual(http.call_count, stages)
+                expected = ("estimate", 30, True) if stages == 1 else ("cache", 25, False)
+                self.assertEqual((result.source, result.duration_minutes, result.is_estimated), expected)
+
+    def test_request_timeout_boundaries_for_both_providers(self):
+        with self._patch_context(), patch.dict(
+            "os.environ", GOOGLE_MAPS_API_KEY="test-key", KAKAO_REST_API_KEY="test-key"
+        ), patch("time.monotonic", return_value=100):
+            for mode in ("transit", "driving"):
+                for deadline, expected in ((100, []), (99, []), (100.25, [0.25]), (None, [10])):
+                    with self.subTest(mode=mode, deadline=deadline), patch(
+                        "urllib.request.urlopen", side_effect=TimeoutError
+                    ) as http:
+                        kwargs = {} if deadline is None else {"deadline": deadline}
+                        result = maps_service.get_travel_time("A", "B", mode, **kwargs)
+                        self.assertEqual(result.source, "estimate")
+                        self.assertEqual([c.kwargs["timeout"] for c in http.call_args_list], expected)
+
     def test_transit_request_includes_arrival_time_in_kst(self):
         future = self.fixed_now + timedelta(hours=3)
         body = self._post_body("transit", future)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Iterable
@@ -12,6 +13,7 @@ from core.maps_service import get_travel_time
 from core.route_guide import RouteGuide
 from shared.config.runtime_config import load_settings
 
+_MAPS_BUDGET_SECONDS = 15
 KST = ZoneInfo("Asia/Seoul")
 
 
@@ -45,11 +47,12 @@ def build_departure_decisions(
     transport_settings = settings.get("transport", {})
 
     decisions: list[DepartureDecision] = []
+    deadline = time.monotonic() + _MAPS_BUDGET_SECONDS
     for event in events:
         transport_mode = event.transport_override or default_transport
         buffer_minutes = int(transport_settings.get(transport_mode, {}).get("buffer_minutes", 0))
         travel_result = get_travel_time(
-            home_address, event.location, transport_mode, arrival_time=event.start_time
+            home_address, event.location, transport_mode, arrival_time=event.start_time, deadline=deadline
         )
         departure_time = event.start_time - timedelta(
             minutes=travel_result.duration_minutes + buffer_minutes

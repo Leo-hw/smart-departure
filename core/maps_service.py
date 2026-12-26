@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -120,6 +121,13 @@ def _write_cache(origin: str, destination: str, transport_mode: str, duration_mi
     _save_cache(cache)
 
 
+def _request_timeout(deadline: float | None) -> float | None:
+    if deadline is None:
+        return 10
+    remaining = deadline - time.monotonic()
+    return min(10, remaining) if remaining > 0 else None
+
+
 def _select_provider(transport_mode: str):
     if transport_mode == "driving":
         return _KakaoMapsProvider()
@@ -132,6 +140,7 @@ class _BaseProvider:
     def calculate(
         self, origin: str, destination: str, transport_mode: str,
         arrival_time: datetime | None = None,
+        deadline: float | None = None,
     ) -> TravelResult:
         raise NotImplementedError
 
@@ -142,9 +151,10 @@ class _GoogleMapsProvider(_BaseProvider):
     def calculate(
         self, origin: str, destination: str, transport_mode: str,
         arrival_time: datetime | None = None,
+        deadline: float | None = None,
     ) -> TravelResult:
         fetched = self._fetch_route_from_api(
-            origin, destination, transport_mode, arrival_time
+            origin, destination, transport_mode, arrival_time, deadline=deadline
         )
         if fetched is not None:
             duration_minutes, route_guide = fetched
@@ -175,6 +185,7 @@ class _GoogleMapsProvider(_BaseProvider):
     def _fetch_route_from_api(
         self, origin: str, destination: str, transport_mode: str,
         arrival_time: datetime | None = None,
+        deadline: float | None = None,
     ) -> tuple[int, RouteGuide | None] | None:
         api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
         if not api_key:
@@ -205,8 +216,11 @@ class _GoogleMapsProvider(_BaseProvider):
             method="POST",
         )
 
+        timeout = _request_timeout(deadline)
+        if timeout is None:
+            return None
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
@@ -311,8 +325,9 @@ class _KakaoMapsProvider(_BaseProvider):
     def calculate(
         self, origin: str, destination: str, transport_mode: str,
         arrival_time: datetime | None = None,
+        deadline: float | None = None,
     ) -> TravelResult:
-        duration_minutes = self._fetch_duration_from_api(origin, destination)
+        duration_minutes = self._fetch_duration_from_api(origin, destination, deadline=deadline)
         if duration_minutes is not None:
             _write_cache(origin, destination, transport_mode, duration_minutes)
             return TravelResult(
@@ -337,16 +352,18 @@ class _KakaoMapsProvider(_BaseProvider):
             source="estimate",
         )
 
-    def _fetch_duration_from_api(self, origin: str, destination: str) -> Optional[int]:
+    def _fetch_duration_from_api(
+        self, origin: str, destination: str, deadline: float | None = None,
+    ) -> Optional[int]:
         api_key = os.environ.get("KAKAO_REST_API_KEY")
         if not api_key:
             return None
 
-        origin_coordinates = self._geocode(origin, api_key)
+        origin_coordinates = self._geocode(origin, api_key, deadline=deadline)
         if origin_coordinates is None:
             return None
 
-        destination_coordinates = self._geocode(destination, api_key)
+        destination_coordinates = self._geocode(destination, api_key, deadline=deadline)
         if destination_coordinates is None:
             return None
 
@@ -355,7 +372,7 @@ class _KakaoMapsProvider(_BaseProvider):
             "destination": f"{destination_coordinates[0]},{destination_coordinates[1]}",
             "priority": "RECOMMEND",
         }
-        payload = self._request_json(_KAKAO_DIRECTIONS_ENDPOINT, params, api_key)
+        payload = self._request_json(_KAKAO_DIRECTIONS_ENDPOINT, params, api_key, deadline=deadline)
         if payload is None:
             return None
 
@@ -371,11 +388,14 @@ class _KakaoMapsProvider(_BaseProvider):
         except (KeyError, IndexError, TypeError):
             return None
 
-    def _geocode(self, address: str, api_key: str) -> Optional[tuple[str, str]]:
+    def _geocode(
+        self, address: str, api_key: str, deadline: float | None = None,
+    ) -> Optional[tuple[str, str]]:
         payload = self._request_json(
             _KAKAO_ADDRESS_ENDPOINT,
             {"query": address},
             api_key,
+            deadline=deadline,
         )
         if payload is None:
             return None
@@ -396,14 +416,18 @@ class _KakaoMapsProvider(_BaseProvider):
         endpoint: str,
         params: Dict[str, str],
         api_key: str,
+        deadline: float | None = None,
     ) -> Optional[Dict[str, Any]]:
         query_string = urllib.parse.urlencode(params)
         request = urllib.request.Request(
             f"{endpoint}?{query_string}",
             headers={"Authorization": f"KakaoAK {api_key}"},
         )
+        timeout = _request_timeout(deadline)
+        if timeout is None:
+            return None
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, OSError, ValueError):
             return None
@@ -414,7 +438,8 @@ class _KakaoMapsProvider(_BaseProvider):
 def get_travel_time(
     origin: str, destination: str, transport_mode: str,
     arrival_time: datetime | None = None,
+    deadline: float | None = None,
 ) -> TravelResult:
     """Return travel time information for the given transport mode."""
     provider = _select_provider(transport_mode)
-    return provider.calculate(origin, destination, transport_mode, arrival_time)
+    return provider.calculate(origin, destination, transport_mode, arrival_time, deadline=deadline)

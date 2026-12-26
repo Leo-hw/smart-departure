@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
-from datetime import datetime, timezone
-from unittest.mock import Mock, patch
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from unittest.mock import ANY, Mock, call, patch
 from zoneinfo import ZoneInfo
 
 from core.calendar_service import CalendarEvent
 from core.maps_service import TravelResult
-from core import departure_engine
+from core import departure_engine, maps_service
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -24,6 +28,72 @@ class DepartureEngineTests(unittest.TestCase):
         start_time=datetime(2026, 4, 16, 15, 0, tzinfo=KST),
         event_id="test-event-a",
     )
+
+    def _events(self):
+        return [
+            replace(self.regression_event, event_id=f"test-{i}", location=f"Test {i}",
+                    start_time=self.regression_event.start_time + timedelta(minutes=offset))
+            for i, offset in enumerate((30, 0, 10, 20))
+        ]
+
+    @contextmanager
+    def _fake_maps(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            maps_service, "_CACHE_PATH", Path(directory) / "cache.json"
+        ), patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}), patch.object(
+            departure_engine, "load_settings", return_value=self.regression_settings
+        ), patch("time.monotonic", return_value=100) as clock, patch(
+            "urllib.request.urlopen"
+        ) as http:
+            def timeout_request(request, timeout):
+                clock.return_value += timeout
+                raise TimeoutError
+
+            http.side_effect = timeout_request
+            yield clock, http
+
+    def test_events_share_one_deadline_and_keep_arrival_times(self):
+        events = self._events()
+        with self._fake_maps() as (clock, _), patch.object(
+            departure_engine, "get_travel_time", return_value=TravelResult(20, False, "google")
+        ) as lookup:
+            departure_engine.build_departure_decisions(events)
+            clock.assert_called_once_with()
+            self.assertEqual(lookup.call_args_list, [
+                call("Test origin", event.location, "transit", arrival_time=event.start_time,
+                     deadline=115) for event in events
+            ])
+
+    def test_next_run_gets_a_new_deadline(self):
+        events = self._events()
+        with self._fake_maps() as (clock, http):
+            departure_engine.build_departure_decisions(events)
+            self.assertEqual(clock.return_value, 115)
+            http.reset_mock()
+            http.side_effect = None
+            http.return_value.__enter__.return_value.read.return_value = b'{"routes":[{"duration":"1200s"}]}'
+            decision, = departure_engine.build_departure_decisions(events[:1])
+            http.assert_called_once_with(ANY, timeout=10)
+            self.assertEqual((decision.travel_source, decision.travel_minutes), ("api", 20))
+
+    def test_timeouts_preserve_all_decisions_and_cache_fallback(self):
+        events = self._events()
+        now = self.regression_event.start_time - timedelta(minutes=40)
+        with self._fake_maps() as (clock, http):
+            maps_service._write_cache("Test origin", events[2].location, "transit", 45)
+            decisions = departure_engine.build_departure_decisions(events, now=now)
+            self.assertEqual([c.kwargs["timeout"] for c in http.call_args_list], [10, 5])
+            self.assertEqual(clock.return_value, 115)
+
+        self.assertEqual([
+            (d.event, d.departure_time, d.should_alert, d.travel_minutes, d.travel_source, d.is_estimated)
+            for d in decisions
+        ], [
+            (events[2], now - timedelta(minutes=5), True, 45, "cache", False),
+            (events[1], now, True, 30, "estimate", True),
+            (events[3], now + timedelta(minutes=20), False, 30, "estimate", True),
+            (events[0], now + timedelta(minutes=30), False, 30, "estimate", True),
+        ])
 
     def test_build_departure_decisions_includes_both_alert_window_boundaries(self):
         cases = (
@@ -77,7 +147,7 @@ class DepartureEngineTests(unittest.TestCase):
         )
         durations = {self.regression_event.location: 20, later_event.location: 45}
 
-        def travel_result(origin, destination, transport_mode, arrival_time=None):
+        def travel_result(origin, destination, transport_mode, arrival_time=None, deadline=None):
             return TravelResult(
                 duration_minutes=durations[destination], is_estimated=False, provider="google"
             )
@@ -138,7 +208,7 @@ class DepartureEngineTests(unittest.TestCase):
         self.assertTrue(decision.should_alert)
         self.assertFalse(decision.is_estimated)
         mock_get_travel_time.assert_called_once_with(
-            "Seoul Station", "Gangnam", "transit", arrival_time=datetime(2026, 4, 16, 15, 0, tzinfo=KST)
+            "Seoul Station", "Gangnam", "transit", arrival_time=datetime(2026, 4, 16, 15, 0, tzinfo=KST), deadline=ANY
         )
 
     def test_build_departure_decisions_prefers_transport_override(self):
