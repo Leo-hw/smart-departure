@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import http.client
 import tempfile
 import unittest
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
-from unittest.mock import ANY, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 from zoneinfo import ZoneInfo
 
 from core.calendar_service import CalendarEvent
@@ -93,6 +94,36 @@ class DepartureEngineTests(unittest.TestCase):
             (events[1], now, True, 30, "estimate", True),
             (events[3], now + timedelta(minutes=20), False, 30, "estimate", True),
             (events[0], now + timedelta(minutes=30), False, 30, "estimate", True),
+        ])
+
+    def test_incomplete_read_keeps_processing_remaining_events(self):
+        events = self._events()
+        now = self.regression_event.start_time - timedelta(minutes=30)
+
+        def fetch(request, timeout):
+            response = MagicMock()
+            response.__enter__.return_value = response
+            response.__exit__.return_value = None
+            if urlopen.call_count == 2:
+                response.read.side_effect = http.client.IncompleteRead(b'{"rou', 40)
+            else:
+                response.read.return_value = b'{"routes":[{"duration":"1200s"}]}'
+            return response
+
+        with self._fake_maps() as (clock, urlopen):
+            urlopen.side_effect = fetch
+            decisions = departure_engine.build_departure_decisions(events, now=now)
+            self.assertEqual(urlopen.call_count, 4)
+            self.assertEqual(clock.return_value, 100)
+
+        self.assertEqual([
+            (d.event, d.departure_time, d.should_alert, d.travel_minutes, d.travel_source, d.is_estimated)
+            for d in decisions
+        ], [
+            (events[1], now - timedelta(minutes=10), True, 30, "estimate", True),
+            (events[2], now + timedelta(minutes=10), True, 20, "api", False),
+            (events[3], now + timedelta(minutes=20), False, 20, "api", False),
+            (events[0], now + timedelta(minutes=30), False, 20, "api", False),
         ])
 
     def test_build_departure_decisions_includes_both_alert_window_boundaries(self):

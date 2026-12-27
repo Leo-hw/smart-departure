@@ -1,3 +1,4 @@
+import http.client
 import json
 import tempfile
 import unittest
@@ -280,6 +281,49 @@ class MapsServiceTests(unittest.TestCase):
         self.assertFalse(result.is_estimated)
         self.assertEqual(result.provider, "google")
         self.assertEqual(result.source, "cache")
+
+    def _incomplete_response(self):
+        response = MagicMock()
+        response.read.side_effect = http.client.IncompleteRead(b'{"rou', 40)
+        response.__enter__.return_value = response
+        response.__exit__.return_value = None
+        return response
+
+    def test_google_incomplete_read_falls_back_to_cache_or_estimate(self):
+        for cached, expected in ((True, ("cache", 42, False)), (False, ("estimate", 30, True))):
+            with self.subTest(cached=cached), self._patch_context(), patch.dict(
+                "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=False
+            ), patch.object(
+                maps_service.urllib.request, "urlopen", return_value=self._incomplete_response()
+            ) as mock_urlopen:
+                if self.cache_path.exists():
+                    self.cache_path.unlink()
+                if cached:
+                    maps_service._write_cache("Test origin", "Test destination A", "transit", 42)
+                result = maps_service.get_travel_time("Test origin", "Test destination A", "transit")
+                self.assertEqual(mock_urlopen.call_count, 1)
+                self.assertEqual(
+                    (result.source, result.duration_minutes, result.is_estimated), expected
+                )
+                self.assertEqual(result.provider, "google")
+
+    def test_kakao_incomplete_read_at_each_stage_falls_back(self):
+        address = {"documents": [{"x": "1", "y": "2"}]}
+        for stage in (1, 2, 3):
+            responses = [self._routes_response(address) for _ in range(stage - 1)]
+            responses.append(self._incomplete_response())
+            with self.subTest(stage=stage), self._patch_context(), patch.dict(
+                "os.environ", {"KAKAO_REST_API_KEY": "test-key"}, clear=False
+            ), patch.object(
+                maps_service.urllib.request, "urlopen", side_effect=responses
+            ) as mock_urlopen:
+                result = maps_service.get_travel_time("Test origin", "Test destination A", "driving")
+                self.assertEqual(mock_urlopen.call_count, stage)
+                self.assertEqual(
+                    (result.source, result.duration_minutes, result.is_estimated),
+                    ("estimate", 30, True),
+                )
+                self.assertEqual(result.provider, "kakao")
 
     def test_google_nonfinite_api_duration_falls_back(self):
         for duration in ("NaNs", "Infinitys", "-Infinitys"):
