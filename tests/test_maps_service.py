@@ -417,6 +417,58 @@ class MapsServiceTests(unittest.TestCase):
                         self.assertIsNone(result.route_guide)
                         self.assertEqual(result.provider, provider)
 
+    _BROKEN_CACHE = b"\xff\xfe{\"broken\":"
+
+    def test_load_cache_ignores_invalid_utf8(self):
+        self.cache_path.write_bytes(self._BROKEN_CACHE)
+
+        with self._patch_context():
+            self.assertEqual(maps_service._load_cache(), {})
+
+    def test_invalid_utf8_cache_falls_back_to_estimate_when_api_fails(self):
+        environment = {
+            "GOOGLE_MAPS_API_KEY": "test-key",
+            "KAKAO_REST_API_KEY": "test-key",
+        }
+
+        with self._patch_context(), patch.dict(
+            "os.environ", environment, clear=True
+        ), patch.object(
+            maps_service.urllib.request,
+            "urlopen",
+            side_effect=maps_service.urllib.error.URLError("network down"),
+        ):
+            for mode, provider in (("transit", "google"), ("driving", "kakao")):
+                with self.subTest(mode=mode):
+                    self.cache_path.write_bytes(self._BROKEN_CACHE)
+
+                    result = maps_service.get_travel_time(
+                        "Test Origin", "Test Destination", mode
+                    )
+
+                    self.assertEqual(result.duration_minutes, 30)
+                    self.assertIs(result.is_estimated, True)
+                    self.assertEqual(result.source, "estimate")
+                    self.assertEqual(result.provider, provider)
+
+    def test_invalid_utf8_cache_is_replaced_after_successful_lookup(self):
+        self.cache_path.write_bytes(self._BROKEN_CACHE)
+        response = self._routes_response({"routes": [{"duration": "1800s"}]})
+
+        with self._patch_context(), patch.dict(
+            "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=True
+        ), patch.object(maps_service.urllib.request, "urlopen", return_value=response):
+            result = maps_service.get_travel_time(
+                "Test Origin", "Test Destination", "transit"
+            )
+
+        self.assertEqual(result.duration_minutes, 30)
+        self.assertIs(result.is_estimated, False)
+        self.assertEqual(result.source, "api")
+        cache_data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        key = maps_service._cache_key("Test Origin", "Test Destination", "transit")
+        self.assertEqual(cache_data[key]["duration_minutes"], 30)
+
     def test_get_travel_time_returns_default_when_api_and_cache_fail(self):
         stale_cache_payload = {
             "Home|Office|transit": {
