@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
@@ -34,7 +35,7 @@ def filter_pending_decisions(
         else:
             pending.append(decision)
 
-    _save_sent_alerts(active_alerts)
+    _save_pruned_sent_alerts(active_alerts)
     return pending, skipped
 
 
@@ -117,6 +118,21 @@ def _save_sent_alerts(sent_alerts: dict[str, dict[str, Any]]) -> None:
     with tmp_path.open("w", encoding="utf-8") as handle:
         json.dump(sent_alerts, handle, ensure_ascii=False, indent=2)
     tmp_path.replace(SENT_ALERTS_PATH)
+
+
+def _save_pruned_sent_alerts(sent_alerts: dict[str, dict[str, Any]]) -> None:
+    """Best-effort save of the pruned records; decisions are already computed."""
+    tmp_path = SENT_ALERTS_PATH.with_suffix(".json.tmp")
+    try:
+        _save_sent_alerts(sent_alerts)
+    except OSError as exc:
+        # Cleanup-only write: pending/skipped do not depend on it.
+        # Log only the exception class name to keep paths out of logs.
+        print(f"sent alerts cleanup write failed: {type(exc).__name__}", file=sys.stderr)
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
 
 
 def _prune_expired_records(

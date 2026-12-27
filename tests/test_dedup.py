@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+from contextlib import redirect_stderr
 import json
 import tempfile
 import unittest
@@ -56,6 +58,73 @@ class DedupTests(unittest.TestCase):
             self.assertEqual(get_record_statuses(items, self.now), ["sent", "skipped", None])
             expired = plan.event_start + timedelta(minutes=60, seconds=1)
             self.assertEqual(get_record_statuses(items, expired), [None, None, None])
+
+    def _write_record(self):
+        self.sent_alerts_path.parent.mkdir(parents=True, exist_ok=True)
+        self.sent_alerts_path.write_text(
+            json.dumps({short_id("event-1"): {
+                "status": "sent",
+                "sent_at": (self.now - timedelta(minutes=15)).isoformat(),
+                "event_start": self.decision.event.start_time.isoformat(),
+            }}),
+            encoding="utf-8",
+        )
+
+    def _other_decision(self):
+        return replace(self.decision, event=replace(self.decision.event, event_id="event-2"))
+
+    def test_filter_pending_decisions_survives_unwritable_sent_alerts_path(self):
+        self._write_record()
+        # A path whose parent is a regular file: mkdir/open raise OSError on save.
+        blocked = self.sent_alerts_path.parent / "blocker"
+        blocked.write_text("x", encoding="utf-8")
+        bad_path = blocked / "sent_alerts.json"
+        good_text = self.sent_alerts_path.read_text(encoding="utf-8")
+        other = self._other_decision()
+        # Reads come from the good file, writes go to the blocked path.
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path), \
+                patch("core.dedup._save_sent_alerts", side_effect=OSError("x")), \
+                redirect_stderr(io.StringIO()):
+            pending, skipped = filter_pending_decisions(
+                [self.decision, other], self.settings, now=self.now,
+            )
+        self.assertEqual(skipped, [self.decision])
+        self.assertEqual(pending, [other])
+        self.assertEqual(self.sent_alerts_path.read_text(encoding="utf-8"), good_text)
+        # Truly unwritable path: no exception, nothing pending lost.
+        with patch("core.dedup.SENT_ALERTS_PATH", bad_path), redirect_stderr(io.StringIO()):
+            pending, skipped = filter_pending_decisions([other], self.settings, now=self.now)
+        self.assertEqual((pending, skipped), ([other], []))
+
+    def test_filter_pending_decisions_write_failure_logs_class_name_only(self):
+        self._write_record()
+        buffer = io.StringIO()
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path), \
+                patch("core.dedup.json.dump", side_effect=OSError("secret-path-detail")), \
+                redirect_stderr(buffer):
+            filter_pending_decisions([self.decision], self.settings, now=self.now)
+        output = buffer.getvalue()
+        self.assertIn("OSError", output)
+        self.assertNotIn("secret-path-detail", output)
+        self.assertNotIn(self.tempdir.name, output)
+        self.assertFalse(self.sent_alerts_path.with_suffix(".json.tmp").exists())
+
+    def test_filter_pending_decisions_write_failure_does_not_swallow_other_errors(self):
+        self._write_record()
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path), \
+                patch("core.dedup.json.dump", side_effect=ValueError("boom")):
+            with self.assertRaises(ValueError):
+                filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+    def test_mark_deliveries_still_raise_when_write_fails(self):
+        plan = self._plan()
+        item = ScheduledAlert("prep", self.now, plan, stage_id="0")
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path), \
+                patch("core.dedup.json.dump", side_effect=OSError("x")):
+            with self.assertRaises(OSError):
+                mark_successful_deliveries([item], self.settings, now=self.now)
+            with self.assertRaises(OSError):
+                mark_skipped_deliveries([item], self.settings, now=self.now)
 
     def test_filter_pending_decisions_skips_recently_sent_event(self):
         self.sent_alerts_path.parent.mkdir(parents=True, exist_ok=True)
