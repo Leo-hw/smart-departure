@@ -5,13 +5,13 @@ import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import main
 from core import daily_brief, dedup
-from core.calendar_service import CalendarEvent
+from core.calendar_service import CalendarEvent, TripEvent
 from core.notifier import NotificationDelivery, PlainTextAlert
 from core.privacy import short_id
 from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
@@ -175,6 +175,29 @@ class DeliveryOrderTests(unittest.TestCase):
         with patch.object(main, "_trip_in_progress", REAL_TRIP_IN_PROGRESS), \
                 patch.object(main, "get_trip_candidates", side_effect=RuntimeError("fake")):
             self.assertEqual(main.main(), 0)
+        self.assertEqual(self.send.call_args.args[0][0].dedup_key, key)
+        main.call_day_brief.assert_called_once()
+
+    def test_no_followup_candidate_skips_trip_lookup(self):
+        self.assertEqual(main.main(), 0)
+        self.in_trip.assert_not_called()
+
+    def real_trip_lookup(self, start_offset, end_offset):
+        key = self.sealed_departure()
+        today = self.departure.alert_time.date()
+        trip = TripEvent("fake trip", "fake place", today + timedelta(days=start_offset),
+                         today + timedelta(days=end_offset), "fake-trip", True)
+        with patch.object(main, "_trip_in_progress", REAL_TRIP_IN_PROGRESS), \
+                patch.object(main, "get_trip_candidates", return_value=[trip]), \
+                patch.object(main, "is_trip", return_value=True):
+            self.assertEqual(main.main(), 0)
+        return key
+
+    def test_real_trip_lookup_in_progress_skips_followup(self):
+        self.assert_no_followup(self.real_trip_lookup(-1, 1))
+
+    def test_real_trip_lookup_past_trip_keeps_followup(self):
+        key = self.real_trip_lookup(-3, -1)
         self.assertEqual(self.send.call_args.args[0][0].dedup_key, key)
         main.call_day_brief.assert_called_once()
 
