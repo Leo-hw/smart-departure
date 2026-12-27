@@ -116,6 +116,16 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(skipped, [])
         self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), {})
 
+    def test_filter_pending_decisions_recovers_from_invalid_utf8(self):
+        self.sent_alerts_path.write_bytes(b"\xff\xfe{\"broken\":")
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+        self.assertEqual(pending, [self.decision])
+        self.assertEqual(skipped, [])
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), {})
+
     def test_filter_pending_decisions_removes_malformed_records(self):
         sent_record = {
             "status": "sent",
@@ -164,6 +174,15 @@ class DedupTests(unittest.TestCase):
         self.assertNotIn("event-1", serialized)
         self.assertNotIn("스터디 모임", serialized)
         self.assertNotIn("강남구 역삼동 OO카페", serialized)
+
+    def test_mark_successful_deliveries_recovers_from_invalid_utf8(self):
+        self.sent_alerts_path.write_bytes(b"\xff\xfe{\"broken\":")
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries([self.decision], self.settings, now=self.now)
+
+        persisted = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
+        self.assertEqual(persisted[short_id("event-1")]["status"], "sent")
 
     def test_mark_skipped_deliveries_persists_skipped_status(self):
         with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):

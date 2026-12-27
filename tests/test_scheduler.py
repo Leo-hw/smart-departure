@@ -638,6 +638,28 @@ class SchedulerTests(unittest.TestCase):
                         self.assertEqual(saved_plan["departure_time"], plan.departure_time.isoformat())
                         self.assertEqual(saved_plan["stages"][-1]["label"], "출발")
 
+    def test_load_or_build_daily_schedule_rebuilds_invalid_utf8_snapshot(self):
+        plan = self._make_plan()
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            for ttl in (10, 0):
+                settings = {
+                    **self.settings,
+                    "schedule": {**self.settings["schedule"], "snapshot_ttl_minutes": ttl},
+                }
+                with self.subTest(ttl=ttl):
+                    schedule_path.write_bytes(b"\xff\xfe{\"broken\":")
+
+                    with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                        "core.scheduler.build_daily_plans", return_value=[plan]
+                    ) as mock_build:
+                        plans = load_or_build_daily_schedule(settings, now=self.now)
+
+                    mock_build.assert_called_once_with(settings, now=self.now, prior_plans=[])
+                    self.assertEqual(plans, [plan])
+                    snapshot = json.loads(schedule_path.read_text(encoding="utf-8"))
+                    self.assertEqual(snapshot["version"], 3)
+
     def test_load_or_build_daily_schedule_reuses_fresh_empty_snapshot(self):
         settings = {
             **self.settings,

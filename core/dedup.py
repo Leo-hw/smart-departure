@@ -88,7 +88,7 @@ def _load_sent_alerts() -> dict[str, dict[str, Any]]:
             payload = json.load(handle)
     except FileNotFoundError:
         return {}
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return {}
 
     if not isinstance(payload, dict):
