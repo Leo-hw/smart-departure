@@ -271,16 +271,7 @@ def main() -> int:
                         if notice is not None:
                             morning_alerts.append(notice)
                 if day_events is not None:
-                    if prep_pending:
-                        try:
-                            extras, reasons = prepare_alert_extras(
-                                remaining_alerts, day_events, plans, settings, now.date(),
-                                sealed_alerts=skipped,
-                                morning_sent=bool(already), pca_context=pca_context,
-                            )
-                            outfit_skips.extend(reasons)
-                        except Exception:
-                            outfit_skips.append("request_error")
+                    brief = None
                     morning_planned = morning_due and not trip_today and morning_brief_wanted(
                         now.date(), day_events, plans, settings
                     )
@@ -325,9 +316,34 @@ def main() -> int:
                                     morning_brief_key = candidate.dedup_key
                                     if summary:
                                         pca_context[candidate.dedup_key] = summary
-                                    morning_alerts.append(replace(
+                                    brief = replace(
                                         candidate, text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
-                                    ))
+                                    )
+                    sent_now = False
+                    if brief is not None:
+                        if prep_pending:
+                            results = _send_and_record(
+                                [brief], settings, pca_context=pca_context,
+                                record_errors=record_errors,
+                            )
+                            deliveries.extend(results)
+                            sent_now = any(
+                                item.dedup_key == morning_brief_key and item.success
+                                for item in results
+                            )
+                        else:
+                            morning_alerts.append(brief)
+                    if prep_pending:
+                        try:
+                            extras, reasons = prepare_alert_extras(
+                                remaining_alerts, day_events, plans, settings, now.date(),
+                                sealed_alerts=skipped,
+                                morning_sent=bool(already) or sent_now,
+                                pca_context=pca_context,
+                            )
+                            outfit_skips.extend(reasons)
+                        except Exception:
+                            outfit_skips.append("request_error")
         deliveries.extend(_send_and_record(
             [*remaining_alerts, *morning_alerts], settings,
             extras=extras, pca_context=pca_context, record_errors=record_errors,

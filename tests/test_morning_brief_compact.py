@@ -7,7 +7,7 @@ import shlex
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +18,8 @@ from core.calendar_service import CalendarEvent
 from core.daily_brief import call_day_brief, prepare_alert_extras
 from core.dedup import mark_successful_deliveries
 from core.notifier import NotificationDelivery, PlainTextAlert
+from core.notifier import format_scheduled_alert_message
+from core.privacy import short_id
 from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
 
 KST = ZoneInfo("Asia/Seoul")
@@ -138,7 +140,8 @@ class MorningBriefCompactTests(unittest.TestCase):
                 extras, (_, clothing) = self.prepare_first_outing(now, morning_sent=True)
                 self.assertIn("가짜 날씨", extras[clothing.dedup_key])
 
-    def test_main_uses_dedup_record_for_morning_sent(self):
+    @contextmanager
+    def main_case(self, failed_channels=(), denied=()):
         event = CalendarEvent("가상 일정", "가상 장소", NOW.replace(hour=9, minute=30), "first")
         plan = make_plan(event, 20)
         clothing = plan.stages[1]
@@ -152,32 +155,45 @@ class MorningBriefCompactTests(unittest.TestCase):
         )
 
         def fake_send(channel, decision, message, settings):
-            return NotificationDelivery(channel, decision.event_id, True, dedup_key=decision.dedup_key)
+            success = decision.dedup_key != day_key or channel not in failed_channels
+            return NotificationDelivery(channel, decision.event_id, success, dedup_key=decision.dedup_key)
 
+        def allow(entity, *args, **kwargs):
+            kind = "day" if entity == day_key else "prep"
+            return kind not in denied, None, None
+
+        stdout = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory(dir=FAKE_CLI.parents[2]) as tempdir,
+            patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"),
+            patch("core.dedup._current_time_kst", return_value=NOW),
+            patch.object(entrypoint, "datetime", wraps=datetime) as fake_datetime,
+            patch.object(entrypoint, "load_dotenv_file"),
+            patch.object(entrypoint, "load_settings", return_value=self.settings),
+            patch.object(entrypoint, "validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "fake"}),
+            patch.object(entrypoint, "ensure_runtime_dir"),
+            patch.object(entrypoint, "get_trip_candidates", return_value=[]),
+            patch.object(entrypoint, "get_day_events", return_value=[event]),
+            patch.object(entrypoint, "load_or_build_daily_schedule", return_value=[plan]),
+            patch.object(entrypoint, "get_alert_candidates", return_value=[alert]),
+            patch.object(entrypoint, "send_failure_notification"),
+            patch("core.notifier._send_channel", side_effect=fake_send) as send,
+            patch("core.notifier.pca_enabled", return_value=True),
+            patch("core.notifier.pca_allow", side_effect=allow) as pca,
+            redirect_stderr(io.StringIO()),
+            redirect_stdout(stdout),
+        ):
+            fake_datetime.now.return_value = NOW
+            yield morning, alert, send, stdout, Path(tempdir) / "sent_alerts.json", pca
+
+    def test_main_uses_dedup_record_for_morning_sent(self):
         for morning_sent in (True, False):
-            stdout = io.StringIO()
             with (
                 self.subTest(morning_sent=morning_sent),
-                tempfile.TemporaryDirectory(dir=FAKE_CLI.parents[2]) as tempdir,
-                patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"),
-                patch("core.dedup._current_time_kst", return_value=NOW),
-                patch.object(entrypoint, "datetime", wraps=datetime) as fake_datetime,
-                patch.object(entrypoint, "load_dotenv_file"),
-                patch.object(entrypoint, "load_settings", return_value=self.settings),
-                patch.object(entrypoint, "validate_environment", return_value={"GOOGLE_CALENDAR_IDS": "fake"}),
-                patch.object(entrypoint, "ensure_runtime_dir"),
-                patch.object(entrypoint, "get_trip_candidates", return_value=[]),
-                patch.object(entrypoint, "get_day_events", return_value=[event]),
-                patch.object(entrypoint, "load_or_build_daily_schedule", return_value=[plan]),
-                patch.object(entrypoint, "get_alert_candidates", return_value=[alert]),
-                # 출근일 08:00 아침 브리프(T-024-1)가 같은 실행에 함께 나가는 경우는 T-024-3에서 그대로 두기로 했다.
-                # 이 시험은 준비 알림 문구만 보므로 아침 브리프 발송은 끈다.
+                self.main_case() as case,
                 patch.object(entrypoint, "morning_brief_wanted", return_value=False),
-                patch.object(entrypoint, "send_failure_notification"),
-                patch("core.notifier._send_channel", side_effect=fake_send) as send,
-                redirect_stdout(stdout),
             ):
-                fake_datetime.now.return_value = NOW
+                morning, _, send, stdout, _, _ = case
                 if morning_sent:
                     mark_successful_deliveries([morning], settings=self.settings)
                 self.assertEqual(entrypoint.main(), 0)
@@ -189,3 +205,52 @@ class MorningBriefCompactTests(unittest.TestCase):
                 else:
                     self.assertIn("가짜 날씨", message)
                 self.assertNotIn(WORK_ADDRESS, stdout.getvalue())
+
+    def check_same_run(self, expected, *, failed=(), denied=()):
+        channels = self.settings["notification"]["enabled_channels"]
+        with self.main_case(failed, denied) as case:
+            morning, prep, send, stdout, path, pca = case
+            self.assertEqual(entrypoint.main(), int(bool(failed)))
+            day = morning.dedup_key
+            self.assertEqual(pca.call_count, 2)
+            self.assertEqual(pca.call_args_list[0].args[0], day)
+            keys = [prep.dedup_key] if "day" in denied else [day, prep.dedup_key]
+            self.assertEqual(
+                [(c.args[1].dedup_key, c.args[0]) for c in send.call_args_list],
+                [(key, channel) for key in keys for channel in channels],
+            )
+            base = format_scheduled_alert_message(prep)
+            for call in send.call_args_list:
+                channel, decision, message, _ = call.args
+                if decision.dedup_key == day:
+                    self.assertEqual(message.count("가짜 날씨"), 1)
+                    status = "delivery_failed" if channel in failed else "sent"
+                    self.assertIn(f"morning={status} channel={channel}", stdout.getvalue())
+                elif expected == "compact":
+                    self.assertEqual(message, base + "\n\n" + COMPACT_LINE)
+                elif expected == "full":
+                    self.assertTrue(message.startswith(base + "\n\n"))
+                    self.assertEqual(message.count("가짜 날씨"), 1)
+                    self.assertNotIn(COMPACT_LINE, message)
+                else:
+                    self.assertEqual(message, base)
+            saved = json.loads(path.read_text())
+            expected_keys = [prep.dedup_key, day] if expected == "compact" else [prep.dedup_key]
+            self.assertEqual({k: v["status"] for k, v in saved.items()},
+                             {short_id(k): "sent" for k in expected_keys})
+
+    def test_same_run_morning_success_compacts_first_prep(self):
+        self.check_same_run("compact")
+
+    def test_same_run_morning_failure_keeps_full_prep(self):
+        self.check_same_run("full", failed=("discord",))
+
+    def test_same_run_morning_pca_denied_keeps_full_prep(self):
+        self.check_same_run("full", denied=("day",))
+
+    def test_same_run_both_outfits_denied_preserves_prep(self):
+        self.check_same_run("base", denied=("day", "prep"))
+
+    def test_same_run_partial_channel_success_compacts_prep(self):
+        self.settings["notification"]["enabled_channels"].append("telegram")
+        self.check_same_run("compact", failed=("discord",))

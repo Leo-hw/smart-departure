@@ -477,17 +477,39 @@ class DeliveryOrderTests(unittest.TestCase):
         self.prepare.side_effect = self.extras
         self.assertEqual(main.main(), 0)
         early = [self.departure, self.update]
-        late = self.send.call_args.args[0]
-        self.assertEqual([a.dedup_key for a in late], [self.prep.dedup_key, self.day_key])
+        morning, = self.send.call_args_list[1].args[0]
+        self.assertEqual(morning.dedup_key, self.day_key)
         self.assertEqual(self.trace, [
-            ("send", early), ("saved", early), "trip", "events",
-            ("prepare", [self.prep]), "brief", ("send", late), ("saved", late),
+            ("send", early), ("saved", early), "trip", "events", "brief",
+            ("send", [morning]), ("saved", [morning]), ("prepare", [self.prep]),
+            ("send", [self.prep]), ("saved", [self.prep]),
         ])
-        self.assertEqual(set(self.stored()), {short_id(a.dedup_key) for a in early + late})
+        self.assertTrue(self.prepare.call_args.kwargs["morning_sent"])
+        self.assertEqual(set(self.stored()), {
+            short_id(a.dedup_key) for a in early + [morning, self.prep]
+        })
         self.assertEqual(self.send.call_args.kwargs["pca_context"], {
             self.prep.dedup_key: {"prep": True}, self.day_key: {"day": True},
         })
         self.assertIn("morning=sent", self.out.getvalue())
+
+    def test_morning_record_failure_still_compacts_and_sends_prep(self):
+        def save_except_morning(alerts, settings):
+            if alerts[0].dedup_key == self.day_key:
+                raise OSError("fake")
+            self.save(alerts, settings)
+
+        self.morning.return_value = True
+        self.record.side_effect = save_except_morning
+        self.prepare.side_effect = self.extras
+        self.assertEqual(main.main(), 1)
+        self.assertTrue(self.prepare.call_args.kwargs["morning_sent"])
+        self.assertEqual(self.send.call_args.args[0], [self.prep])
+        self.assertEqual(set(self.stored()), {
+            short_id(self.departure.dedup_key), short_id(self.prep.dedup_key),
+        })
+        self.warn.assert_called_once()
+        self.assertIn("record write failed", self.err.getvalue())
 
     def check_retry(self, error, reason):
         seen = []
