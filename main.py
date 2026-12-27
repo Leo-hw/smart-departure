@@ -122,6 +122,22 @@ def _trip_brief(
     return trip_today, None
 
 
+def _trip_in_progress(
+    now: datetime, settings: dict[str, Any], outfit_skips: list[str] | None = None,
+) -> bool:
+    """Whether today falls inside a trip. Fails open (False) on lookup errors."""
+    try:
+        candidates = get_trip_candidates(now.date())
+        return any(
+            is_trip(event, settings) and event.start_date <= now.date() <= event.end_date
+            for event in candidates
+        )
+    except Exception:
+        if outfit_skips is not None:
+            outfit_skips.append("trip_calendar_error")
+        return False
+
+
 def _send_and_record(
     alerts: list[ScheduledAlert | PlainTextAlert],
     settings: dict[str, Any],
@@ -249,7 +265,9 @@ def main() -> int:
                 if eligible and not already:
                     candidate = _day_candidate("brief:first-outfit", now)
                     pending, _ = filter_pending_decisions([candidate], settings=settings)
-                    if pending:
+                    if pending and not (
+                        trip_today or _trip_in_progress(now, settings, outfit_skips)
+                    ):
                         followup = candidate
             except Exception:
                 outfit_skips.append("request_error")

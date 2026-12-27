@@ -17,6 +17,9 @@ from core.privacy import short_id
 from core.scheduler import PrepStage, SchedulePlan, ScheduledAlert
 
 
+REAL_TRIP_IN_PROGRESS = main._trip_in_progress
+
+
 class DeliveryOrderTests(unittest.TestCase):
     def setUp(self):
         now = datetime(2030, 1, 7, 8, tzinfo=dedup.KST)
@@ -67,6 +70,7 @@ class DeliveryOrderTests(unittest.TestCase):
             return run
 
         self.trip_lookup = mock("_trip_brief", side_effect=lookup("trip", (False, None)))
+        self.in_trip = mock("_trip_in_progress", return_value=False)
         mock("get_day_events", side_effect=lookup("events", [event]))
         mock("call_day_brief", side_effect=lookup("brief", ("day", {"day": True}, None)))
         self.prepare = mock("prepare_alert_extras", side_effect=daily_brief.prepare_alert_extras)
@@ -136,6 +140,43 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual(followup.event_start, self.departure.plan.event_start)
         self.assertEqual(followup.text, "🌤️ 오늘의 날씨와 옷차림\n\nday")
         self.assertEqual(self.send.call_args.kwargs["pca_context"][key], {"day": True})
+
+    def assert_no_followup(self, key):
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[0], [self.departure])
+        main.call_day_brief.assert_not_called()
+        for call in self.send.call_args_list:
+            self.assertNotIn(key, [a.dedup_key for a in call.args[0]])
+
+    def test_trip_in_progress_skips_first_outfit_followup(self):
+        key = self.sealed_departure()
+        self.in_trip.return_value = True
+        self.assertEqual(main.main(), 0)
+        self.in_trip.assert_called_once()
+        self.assert_no_followup(key)
+
+    def test_trip_today_from_trip_brief_skips_followup_without_lookup(self):
+        key = self.sealed_departure()
+        self.trip_lookup.side_effect = None
+        self.trip_lookup.return_value = (True, None)
+        self.assertEqual(main.main(), 0)
+        self.in_trip.assert_not_called()
+        self.assert_no_followup(key)
+
+    def test_non_trip_day_keeps_first_outfit_followup(self):
+        key = self.sealed_departure()
+        self.assertEqual(main.main(), 0)
+        self.in_trip.assert_called_once()
+        self.assertEqual(self.send.call_args.args[0][0].dedup_key, key)
+        main.call_day_brief.assert_called_once()
+
+    def test_trip_lookup_error_keeps_followup(self):
+        key = self.sealed_departure()
+        with patch.object(main, "_trip_in_progress", REAL_TRIP_IN_PROGRESS), \
+                patch.object(main, "get_trip_candidates", side_effect=RuntimeError("fake")):
+            self.assertEqual(main.main(), 0)
+        self.assertEqual(self.send.call_args.args[0][0].dedup_key, key)
+        main.call_day_brief.assert_called_once()
 
     def test_departure_record_failure_does_not_block_remaining_alerts(self):
         self.record.side_effect = OSError("fake-secret-path")
