@@ -631,6 +631,73 @@ class MapsServiceTests(unittest.TestCase):
         cache_data = json.loads(self.cache_path.read_text(encoding="utf-8"))
         self.assertEqual(cache_data["서울역|강남역|driving"]["duration_minutes"], 33)
 
+    def _kakao_driving_responses(self):
+        return [
+            self._json_response({"documents": [{"x": "126.9707", "y": "37.5547"}]}),
+            self._json_response({"documents": [{"x": "127.0276", "y": "37.4979"}]}),
+            self._json_response({"routes": [{"summary": {"duration": 1980}}]}),
+        ]
+
+    def test_google_cache_write_failure_still_returns_api_result(self):
+        response = self._routes_response({"routes": [{"duration": "1800s"}]})
+        with self._patch_context(), patch.dict(
+            "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=True
+        ), patch.object(
+            maps_service.urllib.request, "urlopen", return_value=response
+        ), patch.object(maps_service, "_save_cache", side_effect=OSError):
+            result = maps_service.get_travel_time(
+                "Test Origin", "Test Destination", "transit"
+            )
+
+        self.assertEqual(result.duration_minutes, 30)
+        self.assertIs(result.is_estimated, False)
+        self.assertEqual(result.source, "api")
+
+    def test_kakao_cache_write_failure_still_returns_api_result(self):
+        with self._patch_context(), patch.dict(
+            "os.environ", {"KAKAO_REST_API_KEY": "kakao-key"}, clear=False
+        ), patch.object(
+            maps_service.urllib.request,
+            "urlopen",
+            side_effect=self._kakao_driving_responses(),
+        ), patch.object(maps_service, "_save_cache", side_effect=OSError):
+            result = maps_service.get_travel_time(
+                "Test Origin", "Test Destination", "driving"
+            )
+
+        self.assertEqual(result.duration_minutes, 33)
+        self.assertIs(result.is_estimated, False)
+        self.assertEqual(result.provider, "kakao")
+        self.assertEqual(result.source, "api")
+
+    def test_unwritable_cache_path_still_returns_api_result(self):
+        blocker = Path(self._tempdir.name) / "not_a_dir"
+        blocker.write_text("x", encoding="utf-8")
+        response = self._routes_response({"routes": [{"duration": "1800s"}]})
+        with patch.multiple(
+            maps_service,
+            _CACHE_PATH=blocker / "travel_cache.json",
+            _utcnow=Mock(return_value=self.fixed_now),
+        ), patch.dict(
+            "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=True
+        ), patch.object(
+            maps_service.urllib.request, "urlopen", return_value=response
+        ):
+            result = maps_service.get_travel_time(
+                "Test Origin", "Test Destination", "transit"
+            )
+
+        self.assertEqual(result.duration_minutes, 30)
+        self.assertIs(result.is_estimated, False)
+        self.assertEqual(result.source, "api")
+
+    def test_cache_write_does_not_swallow_non_oserror(self):
+        with self._patch_context(), patch.object(
+            maps_service, "_save_cache", side_effect=ValueError
+        ):
+            with self.assertRaises(ValueError):
+                maps_service._write_cache("Test Origin", "Test Destination", "transit", 30)
+
     def test_driving_failures_fall_back_to_fresh_cache(self):
         cache_payload = {
             "Home|Office|driving": {

@@ -6,6 +6,7 @@ import http.client
 import json
 import math
 import os
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -119,7 +120,16 @@ def _write_cache(origin: str, destination: str, transport_mode: str, duration_mi
         "duration_minutes": duration_minutes,
         "cached_at": _utcnow().isoformat(),
     }
-    _save_cache(cache)
+    try:
+        _save_cache(cache)
+    except OSError as exc:
+        # 캐시는 부가 기능이다. 방금 받은 조회 결과를 버리지 않는다.
+        # 개인정보 보호를 위해 예외 클래스 이름만 남긴다.
+        print(f"travel cache write failed: {type(exc).__name__}", file=sys.stderr)
+        try:
+            _CACHE_PATH.with_suffix(".json.tmp").unlink()
+        except OSError:
+            pass
 
 
 def _request_timeout(deadline: float | None) -> float | None:
