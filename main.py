@@ -39,6 +39,7 @@ from core.notifier import (
     send_record_failure_warning,
 )
 from core.privacy import safe_exception_label, short_id
+from core.record_warning import claim_record_warning_day
 from core.scheduler import (
     ScheduledAlert,
     _get_prep_stages,
@@ -338,13 +339,17 @@ def main() -> int:
                 file=sys.stderr,
             )
             try:
-                warning = send_record_failure_warning(record_errors[0], settings=settings)
-                if not warning.success:
-                    print(
-                        "[smart-departure] record warning failed: "
-                        "channel=discord error=send_failed",
-                        file=sys.stderr,
-                    )
+                if claim_record_warning_day(
+                    datetime.now(ZoneInfo("Asia/Seoul")),
+                    RUNTIME_DIR / "record_warning_date.txt",
+                ):
+                    warning = send_record_failure_warning(record_errors[0], settings=settings)
+                    if not warning.success:
+                        print(
+                            "[smart-departure] record warning failed: "
+                            "channel=discord error=send_failed",
+                            file=sys.stderr,
+                        )
             except Exception as warning_exc:
                 print(
                     "[smart-departure] record warning failed: "

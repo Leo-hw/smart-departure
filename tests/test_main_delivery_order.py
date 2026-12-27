@@ -32,6 +32,8 @@ class DeliveryOrderTests(unittest.TestCase):
         self.trace = []
         self.failed = set()
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))) / "sent.json"
+        self.warning_path = self.path.parent / "record_warning_date.txt"
+        self.enterContext(patch.object(main, "RUNTIME_DIR", self.path.parent))
         self.enterContext(patch.object(dedup, "SENT_ALERTS_PATH", self.path))
         self.enterContext(patch.object(dedup, "_current_time_kst", return_value=now))
         self.enterContext(patch.dict(os.environ, {"OUTFIT_BRIEF_CMD": "fake-command"}, clear=True))
@@ -154,6 +156,75 @@ class DeliveryOrderTests(unittest.TestCase):
     def test_no_record_failure_means_no_warning(self):
         self.assertEqual(main.main(), 0)
         self.warn.assert_not_called()
+        self.assertFalse(self.warning_path.exists())
+        self.warning_path.write_text("2030-01-06")
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.warning_path.read_text(), "2030-01-06")
+
+    def test_record_warning_once_per_kst_day_across_runs(self):
+        self.record.side_effect = OSError
+        for _ in range(3):
+            self.assertEqual(main.main(), 1)
+        self.warn.assert_called_once()
+        self.assertEqual(self.warning_path.read_text(), "2030-01-07")
+
+    def test_record_warning_respects_existing_date_file(self):
+        self.warning_path.write_text("2030-01-07")
+        self.record.side_effect = OSError
+        self.assertEqual(main.main(), 1)
+        self.warn.assert_not_called()
+
+    def test_record_warning_resets_at_kst_midnight(self):
+        self.record.side_effect = OSError
+        start = datetime(2030, 1, 7, 23, 59, tzinfo=dedup.KST)
+        for minutes, count in [(0, 1), (5, 2), (10, 2)]:
+            main.datetime.now.return_value = start + timedelta(minutes=minutes)
+            self.assertEqual(main.main(), 1)
+            self.assertEqual(self.warn.call_count, count)
+
+    def assert_warning_suppressed(self, error):
+        self.record.side_effect = OSError
+        self.err.seek(0)
+        self.err.truncate()
+        before = self.send.call_count
+        self.assertEqual(main.main(), 1)
+        self.assertEqual(self.send.call_count, before + 2)
+        self.warn.assert_not_called()
+        main.send_failure_notification.assert_not_called()
+        log = self.err.getvalue()
+        self.assertIn("record warning failed: " + error, log)
+        self.assertNotIn("fake-secret", log)
+        self.assertNotIn(str(self.warning_path), log)
+
+    def test_record_warning_suppressed_on_read_error(self):
+        with patch.object(Path, "read_text", side_effect=PermissionError("fake-secret")):
+            self.assert_warning_suppressed("PermissionError")
+
+    def test_record_warning_suppressed_on_invalid_date(self):
+        for raw in ("", "fake-secret", "2030-02-30", "20300106", "2030-01-08"):
+            with self.subTest(raw=raw):
+                self.warning_path.write_text(raw)
+                self.assert_warning_suppressed("ValueError")
+                self.assertEqual(self.warning_path.read_text(), raw)
+
+    def test_record_warning_suppressed_on_write_error(self):
+        self.warning_path.write_text("2030-01-06")
+        with patch.object(Path, "replace", side_effect=OSError("fake-secret")):
+            self.assert_warning_suppressed("OSError")
+        self.assertEqual(self.warning_path.read_text(), "2030-01-06")
+
+    def test_record_warning_send_failure_consumes_day(self):
+        self.record.side_effect = OSError
+        self.warn.return_value.success = False
+        for failure in (None, RuntimeError("fake-secret")):
+            with self.subTest(failure=type(failure).__name__):
+                self.warning_path.unlink(missing_ok=True)
+                self.warn.reset_mock()
+                self.warn.side_effect = failure
+                self.assertEqual(main.main(), 1)
+                self.assertEqual(main.main(), 1)
+                self.warn.assert_called_once()
+                main.send_failure_notification.assert_not_called()
 
     def test_record_failure_logs_only_class_name(self):
         self.record.side_effect = OSError("fake-secret-path")
