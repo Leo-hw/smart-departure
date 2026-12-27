@@ -31,7 +31,13 @@ from core.dedup import (
     mark_skipped_deliveries,
     mark_successful_deliveries,
 )
-from core.notifier import NotificationDelivery, PlainTextAlert, send_failure_notification, send_notifications
+from core.notifier import (
+    NotificationDelivery,
+    PlainTextAlert,
+    send_failure_notification,
+    send_notifications,
+    send_record_failure_warning,
+)
 from core.privacy import safe_exception_label, short_id
 from core.scheduler import (
     ScheduledAlert,
@@ -121,6 +127,7 @@ def _send_and_record(
     *,
     extras: dict[str, str] | None = None,
     pca_context: dict[str, dict[str, Any]] | None = None,
+    record_errors: list[OSError] | None = None,
 ) -> list[NotificationDelivery]:
     if not alerts:
         return []
@@ -136,10 +143,18 @@ def _send_and_record(
         if alert.dedup_key in successful_keys
     ]
     if successful_alerts:
-        mark_successful_deliveries(successful_alerts, settings=settings)
+        try:
+            mark_successful_deliveries(successful_alerts, settings=settings)
+        except OSError as exc:
+            if record_errors is not None:
+                record_errors.append(exc)
     denied_followups = [a for a in followups if a.dedup_key in denied]
     if denied_followups:
-        mark_skipped_deliveries(denied_followups, settings=settings)
+        try:
+            mark_skipped_deliveries(denied_followups, settings=settings)
+        except OSError as exc:
+            if record_errors is not None:
+                record_errors.append(exc)
     return deliveries
 
 
@@ -166,6 +181,7 @@ def main() -> int:
     settings = None
     outfit_skips: list[str] = []
     morning_skips: list[str] = []
+    record_errors: list[OSError] = []
     try:
         load_dotenv_file()
         settings = load_settings()
@@ -182,7 +198,10 @@ def main() -> int:
         )
         pending_alerts, sealed_alerts = select_latest_prep_alerts(pending_candidates)
         if sealed_alerts:
-            mark_skipped_deliveries(sealed_alerts, settings=settings)
+            try:
+                mark_skipped_deliveries(sealed_alerts, settings=settings)
+            except OSError as exc:
+                record_errors.append(exc)
         departures = []
         remaining_alerts = []
         for alert in pending_alerts:
@@ -190,7 +209,7 @@ def main() -> int:
                 departures.append(alert)
             else:
                 remaining_alerts.append(alert)
-        deliveries = _send_and_record(departures, settings)
+        deliveries = _send_and_record(departures, settings, record_errors=record_errors)
 
         extras: dict[str, str] = {}
         pca_context: dict[str, dict[str, Any]] = {}
@@ -310,8 +329,28 @@ def main() -> int:
                                     ))
         deliveries.extend(_send_and_record(
             [*remaining_alerts, *morning_alerts], settings,
-            extras=extras, pca_context=pca_context,
+            extras=extras, pca_context=pca_context, record_errors=record_errors,
         ))
+        if record_errors:
+            print(
+                "[smart-departure] record write failed: "
+                f"{safe_exception_label(record_errors[0])}",
+                file=sys.stderr,
+            )
+            try:
+                warning = send_record_failure_warning(record_errors[0], settings=settings)
+                if not warning.success:
+                    print(
+                        "[smart-departure] record warning failed: "
+                        "channel=discord error=send_failed",
+                        file=sys.stderr,
+                    )
+            except Exception as warning_exc:
+                print(
+                    "[smart-departure] record warning failed: "
+                    f"{safe_exception_label(warning_exc)}",
+                    file=sys.stderr,
+                )
     except Exception as exc:  # pragma: no cover - CLI bootstrap path
         print(
             "[smart-departure] startup failed: "
@@ -381,6 +420,8 @@ def main() -> int:
                 "error=send_failed",
                 file=sys.stderr,
             )
+        return 1
+    if record_errors:
         return 1
     return 0
 

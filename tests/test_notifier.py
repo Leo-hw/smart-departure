@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from core.departure_engine import DepartureDecision
 from core.notifier import (
+    send_record_failure_warning,
     PlainTextAlert,
     format_departure_message,
     format_scheduled_alert_message,
@@ -515,6 +516,30 @@ class NotifierTests(unittest.TestCase):
             "[smart-departure] 실행 실패: RuntimeError",
         )
         self.assertNotIn("calendar timed out", payload["content"])
+
+    def test_send_record_failure_warning_posts_class_name_only(self):
+        requests: list[object] = []
+
+        def fake_urlopen(request, timeout=10):
+            requests.append(request)
+            return _FakeResponse()
+
+        with patch.dict(
+            os.environ,
+            {"DISCORD_WEBHOOK_URL": "https://discord.test/webhook"},
+            clear=False,
+        ), patch(
+            "core.notifier.urllib.request.urlopen",
+            side_effect=fake_urlopen,
+        ):
+            delivery = send_record_failure_warning(OSError("fake-secret-path"))
+
+        self.assertTrue(delivery.success)
+        self.assertEqual(len(requests), 1)
+        content = json.loads(requests[0].data.decode("utf-8"))["content"]
+        self.assertIn("경고", content)
+        self.assertIn("OSError", content)
+        self.assertNotIn("fake-secret-path", content)
 
 
 if __name__ == "__main__":

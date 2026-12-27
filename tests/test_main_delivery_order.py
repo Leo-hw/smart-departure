@@ -70,6 +70,7 @@ class DeliveryOrderTests(unittest.TestCase):
         self.prepare = mock("prepare_alert_extras", side_effect=daily_brief.prepare_alert_extras)
         self.send = mock("send_notifications", side_effect=self.fake_send)
         self.record = mock("mark_successful_deliveries", side_effect=self.save)
+        self.warn = mock("send_record_failure_warning")
 
     def fake_send(self, alerts, **kwargs):
         self.trace.append(("send", list(alerts)))
@@ -133,6 +134,54 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual(followup.event_start, self.departure.plan.event_start)
         self.assertEqual(followup.text, "🌤️ 오늘의 날씨와 옷차림\n\nday")
         self.assertEqual(self.send.call_args.kwargs["pca_context"][key], {"day": True})
+
+    def test_departure_record_failure_does_not_block_remaining_alerts(self):
+        self.record.side_effect = OSError("fake-secret-path")
+        self.assertEqual(main.main(), 1)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertIn(self.prep, self.send.call_args_list[1].args[0])
+        self.warn.assert_called_once()
+        main.send_failure_notification.assert_not_called()
+
+    def test_record_failure_warning_sent_once_per_run(self):
+        self.sealed_departure()
+        self.record.side_effect = OSError("fake-secret-path")
+        with patch.object(main, "mark_skipped_deliveries", side_effect=OSError("fake-secret-path")):
+            self.assertEqual(main.main(), 1)
+        self.assertGreaterEqual(self.record.call_count, 1)
+        self.assertEqual(self.warn.call_count, 1)
+
+    def test_no_record_failure_means_no_warning(self):
+        self.assertEqual(main.main(), 0)
+        self.warn.assert_not_called()
+
+    def test_record_failure_logs_only_class_name(self):
+        self.record.side_effect = OSError("fake-secret-path")
+        main.main()
+        self.assertIn("record write failed: OSError", self.err.getvalue())
+        self.assertNotIn("fake-secret-path", self.err.getvalue())
+        self.assertNotIn("fake-secret-path", self.out.getvalue())
+
+    def test_non_oserror_record_failure_still_fails_run(self):
+        self.record.side_effect = ValueError
+        self.assertEqual(main.main(), 1)
+        main.send_failure_notification.assert_called_once()
+        self.warn.assert_not_called()
+
+    def test_warning_send_failure_does_not_abort_run(self):
+        self.record.side_effect = OSError("fake-secret-path")
+        self.warn.side_effect = RuntimeError("fake-secret-path")
+        self.assertEqual(main.main(), 1)
+        main.send_failure_notification.assert_not_called()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertNotIn("fake-secret-path", self.err.getvalue())
+
+    def test_sealed_skip_record_failure_does_not_block_departure(self):
+        self.sealed_departure()
+        with patch.object(main, "mark_skipped_deliveries", side_effect=OSError("fake-secret-path")):
+            self.assertEqual(main.main(), 1)
+        self.assertEqual(self.send.call_args_list[0].args[0], [self.departure])
+        self.warn.assert_called_once()
 
     def test_first_outfit_followup_sent_once(self):
         self.sealed_departure()

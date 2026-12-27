@@ -532,6 +532,30 @@ def send_failure_notification(
     )
 
 
+def send_record_failure_warning(
+    exc: Exception,
+    settings: dict[str, Any] | None = None,
+) -> NotificationDelivery:
+    """Warn via Discord that delivery records could not be written (class name only)."""
+    username = str(
+        (settings or {}).get("notification", {}).get("discord", {}).get(
+            "username", "smart-departure"
+        )
+    )
+    return _post_json(
+        url=os.environ.get("DISCORD_WEBHOOK_URL"),
+        payload={
+            "content": (
+                "[smart-departure] 경고: 발송 기록 저장 실패"
+                f"({safe_exception_label(exc)}) — 같은 알림이 반복될 수 있습니다"
+            ),
+            "username": username,
+        },
+        channel="discord",
+        event_id="record-write-warning",
+    )
+
+
 def send_telegram_alert(decision: DepartureDecision) -> NotificationDelivery:
     """Backward-compatible single-channel Telegram sender."""
     return _send_telegram(decision, format_departure_message(decision), load_settings())
