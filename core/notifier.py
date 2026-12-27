@@ -115,7 +115,12 @@ def send_notifications(
             channel_message = message + separator + channel_extra if channel_extra else message
             if channel == "discord" and rec_id:
                 delivery = _send_discord(decision, channel_message, runtime_settings, wait=True)
-                if delivery.success and delivery.message_id and delivery.discord_channel_id:
+                if (
+                    delivery.success
+                    and delivery.message_id
+                    and delivery.discord_channel_id
+                    and (isinstance(decision, PlainTextAlert) or bool(channel_extra))
+                ):
                     pca_sent(
                         rec_id,
                         delivery.message_id,

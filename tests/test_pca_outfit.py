@@ -113,6 +113,38 @@ class PcaOutfitTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]["input"], {"rec_id": "rec-1", "message_id": "m1", "channel": "c1", "topic": "outfit"})
 
+    def test_prep_extra_fully_truncated_skips_sent(self):
+        prep = _prep()
+        message = "가" * 1998
+        with patch("core.notifier.format_scheduled_alert_message", return_value=message):
+            [delivery] = self._send([prep], extras=self._prep_extras())
+        self.assertTrue(delivery.success)
+        self.assertEqual(delivery.dedup_key, prep.dedup_key)
+        self.assertEqual((delivery.message_id, delivery.discord_channel_id), ("m1", "c1"))
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(json.loads(self.requests[0].data)["content"], message)
+        self.assertEqual(len(self._calls("allow")), 1)
+        self.assertEqual(len(self._calls("sent")), 0)
+
+    def test_prep_extra_one_character_remaining_records_sent(self):
+        message = "가" * 1997
+        with patch("core.notifier.format_scheduled_alert_message", return_value=message):
+            self._send([_prep()], extras=self._prep_extras())
+        content = json.loads(self.requests[0].data)["content"]
+        self.assertEqual(len(content), 2000)
+        self.assertEqual(content, message + "\n\n" + BODY[0])
+        self.assertEqual(len(self._calls("sent")), 1)
+
+    def test_prep_extra_fully_attached_records_sent(self):
+        message = "가짜 준비 알림"
+        with patch("core.notifier.format_scheduled_alert_message", return_value=message):
+            self._send([_prep()], extras=self._prep_extras())
+        self.assertEqual(json.loads(self.requests[0].data)["content"], message + "\n\n" + BODY)
+        self.assertEqual(len(self._calls("allow")), 1)
+        sent = self._calls("sent")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["input"], {"rec_id": "rec-1", "message_id": "m1", "channel": "c1", "topic": "outfit"})
+
     def test_sent_request_has_all_four_required_fields(self):
         self._send([_brief()])
         sent = self._calls("sent")
