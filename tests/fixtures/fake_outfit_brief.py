@@ -13,6 +13,9 @@ if mode == "sleep":
     time.sleep(1)
 if mode == "broken":
     print("not-json")
+elif mode == "deep_json":
+    depth = sys.getrecursionlimit() * 100
+    print("[" * depth + '"FAKE_DEEP_JSON_MARKER"' + "]" * depth)
 elif mode == "not_ok":
     print(json.dumps({"version": 1, "ok": False, "text": "ignored"}))
 else:

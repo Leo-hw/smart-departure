@@ -17,6 +17,7 @@ from core.calendar_service import CalendarEvent
 from core.daily_brief import call_day_brief, morning_failure_text
 from core.dedup import filter_pending_decisions, mark_successful_deliveries
 from core.notifier import NotificationDelivery, PlainTextAlert
+from core.scheduler import SchedulePlan, ScheduledAlert
 
 KST = ZoneInfo("Asia/Seoul")
 NOW = datetime(2026, 11, 30, 8, 0, tzinfo=KST)  # Monday
@@ -52,11 +53,11 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
         tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(tempdir.cleanup)
         self.dedup_path = Path(tempdir.name) / "sent_alerts.json"
-        self.sent: list[PlainTextAlert] = []
+        self.sent: list[PlainTextAlert | ScheduledAlert] = []
 
     def run_main(self, *, now=NOW, events=None, calendar_error=False, trip_today=False,
                  mode="ok", settings=None, timeout=None, delivery_error=None,
-                 expected_code=0):
+                 expected_code=0, candidates=None):
         settings = settings or self.settings
         events = [] if events is None else events
         sent = self.sent
@@ -86,7 +87,7 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
                                return_value={"GOOGLE_CALENDAR_IDS": "fake"}))
             enter(patch.object(entrypoint, "ensure_runtime_dir"))
             enter(patch.object(entrypoint, "load_or_build_daily_schedule", return_value=[]))
-            enter(patch.object(entrypoint, "get_alert_candidates", return_value=[]))
+            enter(patch.object(entrypoint, "get_alert_candidates", return_value=candidates or []))
             enter(patch.object(entrypoint, "get_trip_candidates", return_value=[]))
             enter(patch.object(entrypoint, "send_failure_notification"))
             enter(patch.object(entrypoint, "send_notifications", side_effect=fake_send))
@@ -127,6 +128,36 @@ class MorningBriefFailureNoticeTests(unittest.TestCase):
 
     def morning_lines(self, out):
         return [l for l in out.splitlines() if "morning=skipped" in l]
+
+    def test_deep_json_returns_command_error(self):
+        with patch.dict(os.environ, {"FAKE_BRIEF_MODE": "deep_json"}):
+            self.assertEqual(call_day_brief({"kind": "day"}), (None, None, "command_error"))
+
+    def test_deep_json_preserves_pending_prep_and_morning_retry(self):
+        plan = SchedulePlan(
+            "fake-event", FAKE_TITLE, FAKE_PLACE, NOW + timedelta(hours=1), 30,
+            False, NOW + timedelta(minutes=30), NOW, "transit", "fake", 0,
+        )
+        prep = ScheduledAlert("prep", NOW, plan, stage_id="준비 시작")
+        out, err = self.run_main(mode="deep_json", candidates=[prep])
+        texts = [item.text for item in self.sent if isinstance(item, PlainTextAlert)]
+        self.assertEqual(texts, [NOTICE + "command_error"])
+        self.assertEqual([item.dedup_key for item in self.sent].count(prep.dedup_key), 1)
+        self.assertFalse(self.recorded())
+
+        self.sent.clear()
+        retry_out, retry_err = self.run_main(
+            now=NOW + timedelta(minutes=5), mode="deep_json", candidates=[prep],
+        )
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.recorded())
+        for marker in ("FAKE_DEEP_JSON_MARKER", "[" * 20, "Traceback"):
+            self.assertNotIn(marker, "\n".join([*texts, out, err, retry_out, retry_err]))
+
+        self.run_main(now=NOW + timedelta(minutes=10), candidates=[prep])
+        self.assertEqual([item.dedup_key for item in self.sent], [DAY_KEY])
+        self.assertIn("가짜 날씨", self.sent[0].text)
+        self.assertTrue(self.recorded())
 
     def test_cli_failure_sends_one_safe_notice(self):
         for mode, reason in (("exit", "exit_nonzero"), ("broken", "invalid_json"),

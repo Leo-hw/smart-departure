@@ -337,7 +337,7 @@ def call_day_brief(
         return body.strip(), summary if isinstance(summary, dict) else None, None
     except subprocess.TimeoutExpired:
         return None, None, "timeout"
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return None, None, "invalid_json" if isinstance(exc, json.JSONDecodeError) else "command_error"
 
 
