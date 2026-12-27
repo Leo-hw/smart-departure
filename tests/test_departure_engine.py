@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.client
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -125,6 +126,38 @@ class DepartureEngineTests(unittest.TestCase):
             (events[3], now + timedelta(minutes=20), False, 20, "api", False),
             (events[0], now + timedelta(minutes=30), False, 20, "api", False),
         ])
+
+    def test_deep_json_keeps_processing_remaining_events(self):
+        depth = max(100_000, sys.getrecursionlimit() * 2)
+        deep = b"[" * depth + b"0" + b"]" * depth
+        address = b'{"documents":[{"x":"1","y":"2"}]}'
+        now = self.regression_event.start_time - timedelta(minutes=30)
+        for mode, coordinates, route in (
+            ("transit", [], b'{"routes":[{"duration":"1200s"}]}'),
+            ("driving", [address, address], b'{"routes":[{"summary":{"duration":1200}}]}'),
+        ):
+            with self.subTest(mode=mode), self._fake_maps() as (_, urlopen), patch.dict(
+                "os.environ", KAKAO_REST_API_KEY="test-key"
+            ), patch.dict(self.regression_settings["transport"], driving={"buffer_minutes": 10}):
+                events = [replace(event, transport_override=mode) for event in self._events()]
+                responses = []
+                for body in (route, deep, route, route):
+                    for payload in [*coordinates, body]:
+                        response = MagicMock()
+                        response.__enter__.return_value.read.return_value = payload
+                        responses.append(response)
+                urlopen.side_effect = responses
+                decisions = departure_engine.build_departure_decisions(events, now=now)
+                self.assertEqual(urlopen.call_count, len(responses))
+                self.assertEqual([
+                    (d.event, d.departure_time, d.should_alert, d.travel_minutes, d.travel_source, d.is_estimated)
+                    for d in decisions
+                ], [
+                    (events[1], now - timedelta(minutes=10), True, 30, "estimate", True),
+                    (events[2], now + timedelta(minutes=10), True, 20, "api", False),
+                    (events[3], now + timedelta(minutes=20), False, 20, "api", False),
+                    (events[0], now + timedelta(minutes=30), False, 20, "api", False),
+                ])
 
     def test_build_departure_decisions_includes_both_alert_window_boundaries(self):
         cases = (

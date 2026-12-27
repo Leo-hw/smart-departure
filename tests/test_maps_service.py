@@ -1,5 +1,6 @@
 import http.client
 import json
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -315,6 +316,37 @@ class MapsServiceTests(unittest.TestCase):
         self.assertFalse(result.is_estimated)
         self.assertEqual(result.provider, "google")
         self.assertEqual(result.source, "cache")
+
+    def _check_deep_json_fallback(self, mode, provider, stage):
+        depth = max(100_000, sys.getrecursionlimit() * 2)
+        body = b"[" * depth + b"0" + b"]" * depth
+        with self.assertRaises(RecursionError):
+            json.loads(body)
+        address = {"documents": [{"x": "1", "y": "2"}]}
+        for cached, expected in ((True, ("cache", 42, False)), (False, ("estimate", 30, True))):
+            responses = [self._routes_response(address) for _ in range(stage - 1)]
+            failure = self._routes_response({})
+            failure.read.return_value = body
+            responses.append(failure)
+            with self.subTest(stage=stage, cached=cached), self._patch_context(), patch.dict(
+                "os.environ", GOOGLE_MAPS_API_KEY="test-key", KAKAO_REST_API_KEY="test-key"
+            ), patch("urllib.request.urlopen", side_effect=responses) as urlopen:
+                self.cache_path.unlink(missing_ok=True)
+                if cached:
+                    maps_service._write_cache("Test origin", "Test destination A", mode, 42)
+                result = maps_service.get_travel_time("Test origin", "Test destination A", mode)
+                self.assertEqual(urlopen.call_count, stage)
+                self.assertEqual(result.provider, provider)
+                self.assertEqual(
+                    (result.source, result.duration_minutes, result.is_estimated), expected
+                )
+
+    def test_google_deep_json_falls_back_to_cache_or_estimate(self):
+        self._check_deep_json_fallback("transit", "google", 1)
+
+    def test_kakao_deep_json_at_each_stage_falls_back(self):
+        for stage in (1, 2, 3):
+            self._check_deep_json_fallback("driving", "kakao", stage)
 
     def _incomplete_response(self):
         response = MagicMock()

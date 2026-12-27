@@ -233,7 +233,7 @@ class _GoogleMapsProvider(_BaseProvider):
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, RecursionError):
             return None
 
         if not isinstance(payload, dict):
@@ -441,7 +441,7 @@ class _KakaoMapsProvider(_BaseProvider):
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, RecursionError):
             return None
 
         return payload if isinstance(payload, dict) else None
