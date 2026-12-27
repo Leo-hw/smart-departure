@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import time
@@ -460,7 +461,7 @@ def _post_json(
                 if channel == "telegram":
                     try:
                         body = json.loads(response.read().decode("utf-8"))
-                    except (ValueError, RecursionError):
+                    except (ValueError, RecursionError, http.client.IncompleteRead):
                         error = "Telegram returned an invalid response"
                     else:
                         ok = body.get("ok") if isinstance(body, dict) else None

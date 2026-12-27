@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import unittest
@@ -8,6 +9,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+import main
 from core.departure_engine import DepartureDecision
 from core.notifier import (
     send_record_failure_warning,
@@ -39,6 +41,14 @@ class _FakeResponse:
 
     def __exit__(self, exc_type, exc, tb):
         return None
+
+
+class _InterruptedTelegramResponse(_FakeResponse):
+    def __init__(self):
+        super().__init__(status=200)
+
+    def read(self) -> bytes:
+        raise http.client.IncompleteRead(b"SYNTHETIC_PARTIAL_MARKER", 10)
 
 
 class NotifierTests(unittest.TestCase):
@@ -456,6 +466,64 @@ class NotifierTests(unittest.TestCase):
         self.assertEqual(telegram.dedup_key, "event-1")
         self.assertFalse(telegram.success)
         self.assertEqual(telegram.error, "Telegram rejected the message")
+        self.assertEqual(discord.channel, "discord")
+        self.assertTrue(discord.success)
+
+    def test_telegram_incomplete_read_continues_and_records_only_success(self):
+        settings = {"notification": {"enabled_channels": ["telegram"]}}
+        env_patch = {
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "TELEGRAM_CHAT_ID": "synthetic-chat",
+        }
+        start = self.decision.event.start_time
+        first = PlainTextAlert("event-1", "key-1", start, "first")
+        second = PlainTextAlert("event-2", "key-2", start, "second")
+        responses = [
+            _InterruptedTelegramResponse(),
+            _FakeResponse(status=200, body=b'{"ok":true}'),
+        ]
+        with patch.dict(os.environ, env_patch), patch(
+            "core.notifier.urllib.request.urlopen", side_effect=responses
+        ) as urlopen, patch("main.mark_successful_deliveries") as record:
+            failed, sent = main._send_and_record([first, second], settings=settings)
+
+        self.assertEqual(
+            [json.loads(call.args[0].data)["text"] for call in urlopen.call_args_list],
+            [first.text, second.text],
+        )
+        self.assertFalse(failed.success)
+        self.assertEqual(failed.channel, "telegram")
+        self.assertEqual(failed.event_id, first.event_id)
+        self.assertEqual(failed.dedup_key, first.dedup_key)
+        self.assertEqual(failed.error, "Telegram returned an invalid response")
+        self.assertTrue(sent.success)
+        record.assert_called_once_with([second], settings=settings)
+
+    def test_telegram_incomplete_read_does_not_prevent_discord_delivery(self):
+        settings = {"notification": {"enabled_channels": ["telegram", "discord"]}}
+        env_patch = {
+            "DISCORD_WEBHOOK_URL": "https://discord.test/webhook",
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "TELEGRAM_CHAT_ID": "synthetic-chat",
+        }
+        with patch.dict(os.environ, env_patch), patch(
+            "core.notifier.urllib.request.urlopen",
+            side_effect=[_InterruptedTelegramResponse(), _FakeResponse()],
+        ) as urlopen:
+            telegram, discord = send_notifications([self.decision], settings=settings)
+
+        self.assertEqual(
+            [call.args[0].full_url for call in urlopen.call_args_list],
+            [
+                "https://api.telegram.org/botsynthetic-token/sendMessage",
+                "https://discord.test/webhook",
+            ],
+        )
+        self.assertEqual(telegram.channel, "telegram")
+        self.assertFalse(telegram.success)
+        self.assertEqual(telegram.error, "Telegram returned an invalid response")
+        for value in ("SYNTHETIC_PARTIAL_MARKER", "synthetic-token", "synthetic-chat"):
+            self.assertNotIn(value, telegram.error)
         self.assertEqual(discord.channel, "discord")
         self.assertTrue(discord.success)
 
