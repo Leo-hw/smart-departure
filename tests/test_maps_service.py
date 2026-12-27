@@ -202,6 +202,40 @@ class MapsServiceTests(unittest.TestCase):
         self.assertNotIn("강남역", cache_text)
         self.assertNotIn("route_guide", cache_text)
 
+    def test_transit_invalid_departure_time_keeps_route_and_duration(self):
+        valid = "2026-04-16T05:30:00Z"
+        for index, value in enumerate((12345, {"bad": 1}, ["bad"], None, valid)):
+            with self.subTest(value=value):
+                response = self._routes_response({"routes": [{
+                    "duration": "2100s",
+                    "legs": [{"steps": [
+                        {"travelMode": "WALK", "distanceMeters": 120},
+                        {"travelMode": "TRANSIT", "transitDetails": {
+                            "transitLine": {"nameShort": "A선"},
+                            "stopDetails": {
+                                "departureStop": {"name": "가역"},
+                                "arrivalStop": {"name": "나역"},
+                                "departureTime": value,
+                            },
+                            "stopCount": 8,
+                        }},
+                        {"travelMode": "WALK", "distanceMeters": 250},
+                    ]}],
+                }]})
+                with self._patch_context(), patch.dict(
+                    "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=True
+                ), patch.object(maps_service.urllib.request, "urlopen", return_value=response):
+                    result = maps_service.get_travel_time(f"Home{index}", "Office", "transit")
+
+                self.assertEqual(result.duration_minutes, 35)
+                segments = result.route_guide.segments
+                self.assertEqual([s.mode for s in segments], ["walk", "transit", "walk"])
+                self.assertEqual((segments[0].distance_meters, segments[2].distance_meters), (120, 250))
+                transit = segments[1]
+                self.assertEqual(transit.departure_time, valid if value == valid else None)
+                self.assertEqual((transit.line, transit.origin, transit.destination, transit.stop_count),
+                                 ("A선", "가역", "나역", 8))
+
     def test_transit_without_steps_keeps_duration_only(self):
         response = self._routes_response({"routes": [{"duration": "2100s"}]})
         with self._patch_context(), patch.dict(

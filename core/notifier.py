@@ -291,17 +291,19 @@ def _clean_route_text(value: str | None) -> str:
 
 def _format_board_time(value: str | None) -> str:
     parsed = _parse_board_time(value)
-    return parsed.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H:%M ") if parsed else ""
+    return parsed.strftime("%H:%M ") if parsed else ""
 
 
 def _parse_board_time(value: str | None) -> datetime | None:
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(ZoneInfo("Asia/Seoul"))
+    except (ValueError, OverflowError):
         return None
-    return parsed if parsed.tzinfo is not None else None
 
 
 def _departure_heading(alert: ScheduledAlert) -> str:

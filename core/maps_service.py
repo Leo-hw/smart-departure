@@ -290,13 +290,14 @@ def _parse_google_transit_guide(route: dict[str, Any]) -> RouteGuide | None:
                 arrival = stops.get("arrivalStop") or {}
                 if not isinstance(departure, dict) or not isinstance(arrival, dict):
                     continue
+                departure_time = stops.get("departureTime")
                 segments.append(RouteSegment(
                     mode="transit",
                     line=line.get("nameShort") or line.get("name"),
                     origin=departure.get("name"),
                     destination=arrival.get("name"),
                     stop_count=details.get("stopCount"),
-                    departure_time=stops.get("departureTime"),
+                    departure_time=departure_time if isinstance(departure_time, str) else None,
                 ))
     return RouteGuide(tuple(segments)) if segments else None
 

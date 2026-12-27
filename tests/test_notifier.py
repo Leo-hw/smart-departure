@@ -270,6 +270,59 @@ class NotifierTests(unittest.TestCase):
                 )
                 self.assertIn(expected, message)
 
+    def _departure_alert(self, name, segments):
+        plan = SchedulePlan(
+            event_id=name, summary=name, location="테스트 장소",
+            event_start=self.decision.event.start_time, travel_minutes=35,
+            is_estimated=False, departure_time=self.decision.departure_time,
+            prep_alert_time=None, transport_mode="transit", provider="google",
+            buffer_minutes=10, route_guide=RouteGuide(segments),
+        )
+        return ScheduledAlert("departure", plan.departure_time, plan)
+
+    def test_invalid_board_time_omits_only_affected_segment_time(self):
+        for value in (12345, {"bad": 1}, ["bad"], "", "invalid", "2026-04-16T05:30:00",
+                      "9999-12-31T23:59:59+00:00", "0001-01-01T00:00:00+14:00"):
+            with self.subTest(value=value):
+                alert = self._departure_alert("혼합 일정", (
+                    RouteSegment("transit", line="A선", origin="가역", destination="나역",
+                                 departure_time=value),
+                    RouteSegment("transit", line="B선", origin="나역", destination="다역",
+                                 departure_time="2026-04-16T05:30:00Z"),
+                ))
+                message = format_scheduled_alert_message(alert)
+                self.assertIn("• A선: 가역 → 나역", message)
+                self.assertIn("환승 · 14:30 B선: 나역 → 다역", message)
+                self.assertIn("대중교통 약 35분", message)
+                self.assertIn("경로 정보: Google Maps", message)
+                self.assertNotIn("탑승 시각을 생략", message)
+                if value:
+                    self.assertNotIn(str(value), message)
+
+    def test_send_notifications_continues_after_invalid_board_time(self):
+        settings = {"notification": {"enabled_channels": ["discord"]}}
+        second = self._departure_alert("일정 B", (
+            RouteSegment("transit", line="B선", departure_time="2026-04-16T05:30:00Z"),
+        ))
+        for value in (12345, {"bad": 1}, ["bad"]):
+            with self.subTest(value=value):
+                first = self._departure_alert("일정 A", (
+                    RouteSegment("transit", line="A선", departure_time=value),
+                ))
+                with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.test/webhook"},
+                                clear=True), patch("core.notifier.pca_enabled", return_value=False), patch(
+                    "core.notifier.urllib.request.urlopen", return_value=_FakeResponse()
+                ) as post:
+                    results = send_notifications([first, second], settings=settings)
+
+                self.assertEqual([result.success for result in results], [True, True])
+                self.assertEqual(post.call_count, 2)
+                messages = [json.loads(call.args[0].data)["content"] for call in post.call_args_list]
+                self.assertIn("일정 A", messages[0])
+                self.assertIn("• A선", messages[0])
+                self.assertIn("일정 B", messages[1])
+                self.assertIn("14:30 B선", messages[1])
+
     def test_boarding_before_planned_departure_is_not_presented_as_catchable(self):
         guide = RouteGuide((
             RouteSegment("transit", line="2호선", origin="합정", destination="구로디지털단지",
