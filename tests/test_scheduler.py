@@ -784,6 +784,51 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(snapshot["plans"][0]["current_travel_minutes"], 45)
         self.assertEqual(snapshot["plans"][0]["departure_time"], "2026-04-19T18:00:00+09:00")
 
+    def test_load_or_build_daily_schedule_returns_plans_when_snapshot_write_fails(self):
+        plan = self._make_plan()
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                "core.scheduler.build_daily_plans", return_value=[plan]
+            ), patch(
+                "core.scheduler.json.dump", side_effect=OSError("secret-path-detail")
+            ), contextlib.redirect_stderr(stderr):
+                plans = load_or_build_daily_schedule(self.settings, now=self.now)
+            leftovers = list(Path(tempdir).iterdir())
+
+        self.assertEqual(plans, [plan])
+        self.assertEqual(leftovers, [])
+        self.assertIn("OSError", stderr.getvalue())
+        self.assertNotIn("secret-path-detail", stderr.getvalue())
+        self.assertNotIn(tempdir, stderr.getvalue())
+
+    def test_load_or_build_daily_schedule_survives_unwritable_snapshot_path(self):
+        event = CalendarEvent("test", "Gangnam", datetime(2026, 4, 19, 19, 0, tzinfo=KST), "event-1")
+        with tempfile.TemporaryDirectory() as tempdir:
+            blocker = Path(tempdir) / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            schedule_path = blocker / "schedule_today.json"
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                "core.scheduler._get_today_events", return_value=[event]
+            ), patch("core.scheduler.build_departure_decisions", return_value=[
+                self._decision(event, 50)
+            ]), contextlib.redirect_stderr(io.StringIO()):
+                plans = load_or_build_daily_schedule(self.settings, now=self.now)
+
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0].event_id, "event-1")
+        self.assertEqual(plans[0].travel_minutes, 50)
+
+    def test_snapshot_write_failure_does_not_swallow_other_errors(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                "core.scheduler.build_daily_plans", return_value=[self._make_plan()]
+            ), patch("core.scheduler._save_schedule_snapshot", side_effect=ValueError):
+                with self.assertRaises(ValueError):
+                    load_or_build_daily_schedule(self.settings, now=self.now)
+
     def test_schedule_rebuild_does_not_modify_dedup_state(self):
         with tempfile.TemporaryDirectory() as tempdir:
             schedule_path = Path(tempdir) / "schedule_today.json"

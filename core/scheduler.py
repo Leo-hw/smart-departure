@@ -492,7 +492,6 @@ def _snapshot_is_fresh(
 
 
 def _save_schedule_snapshot(built_at: datetime, plans: list[SchedulePlan]) -> None:
-    SCHEDULE_TODAY_PATH.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": SNAPSHOT_VERSION,
         "date": built_at.date().isoformat(),
@@ -500,9 +499,19 @@ def _save_schedule_snapshot(built_at: datetime, plans: list[SchedulePlan]) -> No
         "plans": [_serialize_plan(plan) for plan in plans],
     }
     tmp_path = SCHEDULE_TODAY_PATH.with_suffix(".json.tmp")
-    with tmp_path.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=2)
-    tmp_path.replace(SCHEDULE_TODAY_PATH)
+    try:
+        SCHEDULE_TODAY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with tmp_path.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        tmp_path.replace(SCHEDULE_TODAY_PATH)
+    except OSError as exc:
+        # 스냅샷은 부가 기능이다. 계산한 일정으로 알림을 계속 처리한다.
+        # 개인정보 보호를 위해 예외 클래스 이름만 남긴다.
+        print(f"schedule snapshot write failed: {type(exc).__name__}", file=sys.stderr)
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
 
 
 def _serialize_plan(plan: SchedulePlan) -> dict[str, Any]:
