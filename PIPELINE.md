@@ -157,7 +157,7 @@
 | T-058 | 지도 API 응답이 도중에 끊겨도 출발 알림 계속 처리 | Codex | DONE | - | - **로드맵 자동 계획 12/27 — 근거 GOALS.md: "지도나 다른 봇이 응답하지 않아도 출발 알림은 제때 나가게 한다."** |
 | T-059 | 지도 캐시의 문자 인코딩 손상 시 이동 시간 조회 복구 | Codex | DONE | - | - **로드맵 자동 계획 12/27 — 근거 GOALS.md: "지도나 다른 봇이 응답하지 않아도 출발 알림은 제때 나가게 한다."** |
 | T-060 | 스냅샷·발송 기록 파일의 문자 인코딩 손상 시 실행이 멈추지 않게 복구 | Codex | DONE | - | - **코드 점검 자동 계획 12/27 — 근거 core/scheduler.py: "except (json.JSONDecodeError, OSError):"** |
-| T-061 | 지도 캐시를 못 써도 방금 받은 이동 시간을 버리지 않기 | Codex | TODO | - | - **코드 점검 자동 계획 12/27 — 근거 core/maps_service.py: "_write_cache(origin, destination, transport_mode, duration_minutes)"** |
+| T-061 | 지도 캐시를 못 써도 방금 받은 이동 시간을 버리지 않기 | Codex | DONE | - | - **코드 점검 자동 계획 12/27 — 근거 core/maps_service.py: "_write_cache(origin, destination, transport_mode, duration_minutes)"** |
 | T-062 | 일정 스냅샷을 못 써도 계산한 일정으로 알림 계속 처리 | Codex | TODO | - | - **코드 점검 자동 계획 12/27 — 근거 core/scheduler.py: "_save_schedule_snapshot(current_time, plans)"** |
 <!-- QUEUE:END -->
 
