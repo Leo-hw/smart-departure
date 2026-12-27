@@ -575,6 +575,25 @@ class DeliveryOrderTests(unittest.TestCase):
         self.warn.assert_called_once()
         self.assertIn("record write failed", self.err.getvalue())
 
+    def test_full_prep_record_failure_is_reported_not_fatal(self):
+        def attach(alerts, **kwargs):
+            return [replace(d, outfit_attached=d.dedup_key == self.prep.dedup_key)
+                    for d in self.fake_send(alerts, **kwargs)]
+
+        def save_except_day(alerts, settings):
+            if alerts[0].dedup_key == self.day_key:
+                raise OSError("fake")
+            self.save(alerts, settings)
+
+        self.send.side_effect = attach
+        self.record.side_effect = save_except_day
+        self.prepare.side_effect = self.extras
+        self.assertEqual(main.main(), 1)
+        self.assertIn(self.prep.dedup_key, [a.dedup_key for a in self.send.call_args.args[0]])
+        self.assertIn(short_id(self.prep.dedup_key), self.stored())
+        self.assertNotIn(short_id(self.day_key), self.stored())
+        self.warn.assert_called_once()
+
     def check_retry(self, error, reason):
         seen = []
 

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import main
 from core.departure_engine import DepartureDecision
 from core.notifier import (
+    NotificationDelivery,
     send_record_failure_warning,
     PlainTextAlert,
     format_departure_message,
@@ -426,6 +427,32 @@ class NotifierTests(unittest.TestCase):
                 )
                 (discord,) = self._send_plain_text_alert(alert, ["discord"], extra)
                 self.assertEqual(discord["content"], (base + "\n\n" + extra)[:2000])
+
+    def test_outfit_attached_flag(self):
+        alert = ScheduledAlert("prep", self.decision.departure_time, SchedulePlan(
+            "event-1", "test", "test", self.decision.event.start_time, 30,
+            False, self.decision.departure_time, self.decision.departure_time,
+            "transit", "fake", 0,
+        ), stage_id="준비 시작")
+        plain = PlainTextAlert("e", "k", self.decision.event.start_time, "text")
+        ok = lambda channel, decision, message, settings: NotificationDelivery(
+            channel, decision.event_id, True, dedup_key=decision.dedup_key)
+        settings = {"notification": {"enabled_channels": ["discord"]}}
+        cases = (
+            ("extra", True, {alert.dedup_key: "x", "k": "x"}, True, True),
+            ("denied", False, {alert.dedup_key: "x"}, False, False),
+            ("none", True, {}, False, False),
+        )
+        for name, allow, extras, prep_flag, plain_flag in cases:
+            with self.subTest(name), patch("core.notifier._send_channel", side_effect=ok), \
+                    patch("core.notifier.pca_enabled", return_value=True), \
+                    patch("core.notifier.pca_allow", return_value=(allow, None, None)):
+                result = send_notifications([alert], settings=settings, extras=extras)
+                self.assertEqual([d.outfit_attached for d in result], [prep_flag])
+        with patch("core.notifier._send_channel", side_effect=ok), \
+                patch("core.notifier.pca_enabled", return_value=False):
+            (result,) = send_notifications([plain], settings=settings, extras={"k": "x"})
+            self.assertFalse(result.outfit_attached)
 
     def test_discord_adds_separator_only_when_extra_character_fits(self):
         extra = "나" * 100

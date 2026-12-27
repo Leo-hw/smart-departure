@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
@@ -52,6 +52,7 @@ class NotificationDelivery:
     dedup_key: str | None = None
     message_id: str | None = None
     discord_channel_id: str | None = None
+    outfit_attached: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,8 @@ def send_notifications(
                     )
             else:
                 delivery = _send_channel(channel, decision, channel_message, runtime_settings)
+            if channel_extra and not isinstance(decision, PlainTextAlert):
+                delivery = replace(delivery, outfit_attached=True)
             deliveries.append(delivery)
     return deliveries
 

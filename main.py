@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from core.calendar_service import get_day_events, get_trip_candidates
 from core.daily_brief import (
+    brief_target,
     call_day_brief,
     day_request,
     due_trip_briefs,
@@ -232,6 +233,7 @@ def main() -> int:
         pca_context: dict[str, dict[str, Any]] = {}
         morning_alerts: list[PlainTextAlert] = []
         morning_brief_key: str | None = None
+        full_prep_keys: set[str] = set()
         now = datetime.now(ZoneInfo("Asia/Seoul"))
         morning_due = morning_is_due(now, settings)
         if not outfit_enabled():
@@ -352,6 +354,15 @@ def main() -> int:
                         else:
                             morning_alerts.append(brief)
                     if prep_pending:
+                        if not already and not sent_now and morning_brief_wanted(
+                            now.date(), day_events, plans, settings
+                        ):
+                            outing = first_outing(sorted(day_events, key=lambda e: e.start_time))
+                            if outing:
+                                full_prep_keys = {
+                                    a.dedup_key for a in remaining_alerts
+                                    if brief_target(a, outing.event_id)
+                                }
                         try:
                             extras, reasons = prepare_alert_extras(
                                 remaining_alerts, day_events, plans, settings, now.date(),
@@ -362,10 +373,22 @@ def main() -> int:
                             outfit_skips.extend(reasons)
                         except Exception:
                             outfit_skips.append("request_error")
-        deliveries.extend(_send_and_record(
+        final_results = _send_and_record(
             [*remaining_alerts, *morning_alerts], settings,
             extras=extras, pca_context=pca_context, record_errors=record_errors,
-        ))
+        )
+        deliveries.extend(final_results)
+        if any(
+            item.success and item.outfit_attached and item.dedup_key in full_prep_keys
+            and item.dedup_key in extras
+            for item in final_results
+        ):
+            try:
+                mark_successful_deliveries(
+                    [_day_candidate("brief:day", now)], settings=settings
+                )
+            except OSError as exc:
+                record_errors.append(exc)
         if record_errors:
             print(
                 "[smart-departure] record write failed: "

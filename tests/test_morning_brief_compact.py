@@ -141,7 +141,7 @@ class MorningBriefCompactTests(unittest.TestCase):
                 self.assertIn("가짜 날씨", extras[clothing.dedup_key])
 
     @contextmanager
-    def main_case(self, failed_channels=(), denied=()):
+    def main_case(self, failed_channels=(), denied=(), failed_prep=False):
         event = CalendarEvent("가상 일정", "가상 장소", NOW.replace(hour=9, minute=30), "first")
         plan = make_plan(event, 20)
         clothing = plan.stages[1]
@@ -155,7 +155,10 @@ class MorningBriefCompactTests(unittest.TestCase):
         )
 
         def fake_send(channel, decision, message, settings):
-            success = decision.dedup_key != day_key or channel not in failed_channels
+            if decision.dedup_key == day_key:
+                success = channel not in failed_channels
+            else:
+                success = not failed_prep
             return NotificationDelivery(channel, decision.event_id, success, dedup_key=decision.dedup_key)
 
         def allow(entity, *args, **kwargs):
@@ -235,7 +238,7 @@ class MorningBriefCompactTests(unittest.TestCase):
                 else:
                     self.assertEqual(message, base)
             saved = json.loads(path.read_text())
-            expected_keys = [prep.dedup_key, day] if expected == "compact" else [prep.dedup_key]
+            expected_keys = [prep.dedup_key] if expected == "base" else [prep.dedup_key, day]
             self.assertEqual({k: v["status"] for k, v in saved.items()},
                              {short_id(k): "sent" for k in expected_keys})
 
@@ -254,3 +257,59 @@ class MorningBriefCompactTests(unittest.TestCase):
     def test_same_run_partial_channel_success_compacts_prep(self):
         self.settings["notification"]["enabled_channels"].append("telegram")
         self.check_same_run("compact", failed=("discord",))
+
+    def run_twice(self, case):
+        morning, prep, send, stdout, path, _ = case
+        day = morning.dedup_key
+        entrypoint.main()
+        first = json.loads(path.read_text())
+        stdout.truncate(0)
+        stdout.seek(0)
+        with patch.object(entrypoint, "call_day_brief", wraps=call_day_brief) as brief:
+            entrypoint.main()
+        return day, first, brief, send, stdout
+
+    def full_count(self, send, day, *, delivered_day=False):
+        # a failed morning send never reached the user, so only prep sends count
+        return sum(
+            c.args[2].count("가짜 날씨") for c in send.call_args_list
+            if delivered_day or c.args[1].dedup_key != day
+        )
+
+    def test_morning_failure_then_full_prep_stops_next_morning_retry(self):
+        with self.main_case(failed_channels=("discord",)) as case:
+            day, first, brief, send, stdout = self.run_twice(case)
+            self.assertEqual(first[short_id(day)]["status"], "sent")
+            brief.assert_not_called()
+            self.assertIn("morning=skipped reason=already_sent", stdout.getvalue())
+            self.assertEqual(self.full_count(send, day), 1)
+
+    def test_pca_denied_morning_then_full_prep_stops_retry(self):
+        with self.main_case(denied=("day",)) as case:
+            day, first, brief, send, stdout = self.run_twice(case)
+            self.assertEqual(first[short_id(day)]["status"], "sent")
+            brief.assert_not_called()
+            self.assertIn("morning=skipped reason=already_sent", stdout.getvalue())
+            self.assertEqual(self.full_count(send, day), 1)
+
+    def test_prep_outfit_denied_keeps_morning_retry(self):
+        with self.main_case(denied=("day", "prep")) as case:
+            day, first, brief, _, stdout = self.run_twice(case)
+            self.assertNotIn(short_id(day), first)
+            brief.assert_called()
+            self.assertNotIn("already_sent", stdout.getvalue())
+
+    def test_prep_send_failure_keeps_morning_retry(self):
+        with self.main_case(failed_channels=("discord",), failed_prep=True) as case:
+            day, first, brief, _, _ = self.run_twice(case)
+            self.assertNotIn(short_id(day), first)
+            brief.assert_called()
+
+    def test_non_commute_day_does_not_record_morning(self):
+        with (
+            self.main_case(failed_channels=("discord",)) as case,
+            patch.object(entrypoint, "morning_brief_wanted", return_value=False),
+        ):
+            morning, _, _, _, path, _ = case
+            self.assertEqual(entrypoint.main(), 0)
+            self.assertNotIn(short_id(morning.dedup_key), json.loads(path.read_text()))
