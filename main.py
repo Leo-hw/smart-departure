@@ -124,9 +124,11 @@ def _send_and_record(
 ) -> list[NotificationDelivery]:
     if not alerts:
         return []
+    followups = [a for a in alerts if a.dedup_key.startswith("brief:first-outfit:")]
+    denied: set[str] = set()
     deliveries = send_notifications(
         alerts, settings=settings, extras=extras,
-        pca_context=pca_context,
+        pca_context=pca_context, **({"denied": denied} if followups else {}),
     )
     successful_keys = {item.dedup_key for item in deliveries if item.success}
     successful_alerts = [
@@ -135,6 +137,9 @@ def _send_and_record(
     ]
     if successful_alerts:
         mark_successful_deliveries(successful_alerts, settings=settings)
+    denied_followups = [a for a in followups if a.dedup_key in denied]
+    if denied_followups:
+        mark_skipped_deliveries(denied_followups, settings=settings)
     return deliveries
 
 

@@ -66,6 +66,7 @@ def send_notifications(
     settings: dict[str, Any] | None = None,
     extras: dict[str, str] | None = None,
     pca_context: dict[str, dict[str, Any]] | None = None,
+    denied: set[str] | None = None,
 ) -> list[NotificationDelivery]:
     """Send alerts to all enabled channels and collect delivery results."""
     runtime_settings = settings or load_settings()
@@ -99,6 +100,8 @@ def send_notifications(
             )
             if allow is False:
                 if isinstance(decision, PlainTextAlert):
+                    if denied is not None:
+                        denied.add(decision.dedup_key)
                     continue
                 extra = None  # prep alert still goes out, without the outfit body
                 rec_id = None

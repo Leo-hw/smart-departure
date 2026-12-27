@@ -72,7 +72,7 @@ class PcaOutfitTests(unittest.TestCase):
             values["PCA_CMD"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(FIXTURE))}"
         return patch.dict(os.environ, values, clear=False)
 
-    def _send(self, alerts, channels=("discord",), response=None, mode="ok", cmd=True, extras=None, webhook=WEBHOOK, pca_context=None):
+    def _send(self, alerts, channels=("discord",), response=None, mode="ok", cmd=True, extras=None, webhook=WEBHOOK, pca_context=None, denied=None):
         response = response or _Resp(200, json.dumps({"id": "m1", "channel_id": "c1"}).encode())
 
         def fake_urlopen(request, timeout=10):
@@ -84,7 +84,7 @@ class PcaOutfitTests(unittest.TestCase):
         if not cmd:
             env = patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": webhook, "PCA_CMD": ""})
         with env, patch("core.notifier.urllib.request.urlopen", side_effect=fake_urlopen):
-            return send_notifications(alerts, settings, extras, pca_context=pca_context)
+            return send_notifications(alerts, settings, extras, pca_context=pca_context, denied=denied)
 
     def _calls(self, sub=None):
         if not self.log.exists():
@@ -149,6 +149,19 @@ class PcaOutfitTests(unittest.TestCase):
                     self.assertEqual(pca._call("sent", partial), (None, "exit_nonzero"))
                 with self.subTest(empty=key):
                     self.assertEqual(pca._call("sent", {**full, key: ""}), (None, "exit_nonzero"))
+
+    def test_allow_false_reports_denied_key(self):
+        denied = set()
+        brief = _brief()
+        self.assertEqual(self._send([brief], mode="deny", denied=denied), [])
+        self.assertEqual(denied, {brief.dedup_key})
+
+    def test_denied_not_reported_for_prep_or_allowed(self):
+        denied = set()
+        self._send([_prep()], mode="deny", extras=self._prep_extras(), denied=denied)
+        self.assertEqual(denied, set())
+        self._send([_brief()], denied=denied)
+        self.assertEqual(denied, set())
 
     def test_allow_false_blocks_brief(self):
         result = self._send([_brief()], mode="deny")

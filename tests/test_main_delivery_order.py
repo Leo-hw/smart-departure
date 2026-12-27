@@ -220,6 +220,43 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual(main.main(), 0)
         main.get_day_events.assert_not_called()
 
+    def deny_brief(self, alerts, **kwargs):
+        if isinstance(alerts[0], PlainTextAlert):
+            if "denied" in kwargs:
+                kwargs["denied"].update(a.dedup_key for a in alerts)
+            return []
+        return self.fake_send(alerts, **kwargs)
+
+    def test_denied_first_outfit_recorded_skipped_and_not_repeated(self):
+        key = self.sealed_departure()
+        self.send.side_effect = self.deny_brief
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.stored()[short_id(key)]["status"], "skipped")
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.send.call_args_list[0].args[0], [self.departure])
+        self.assertEqual(main.main(), 0)
+        main.call_day_brief.assert_called_once()
+        main.get_day_events.assert_called_once()
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_denied_day_brief_not_recorded(self):
+        self.sealed_departure()
+        self.morning.return_value = True
+        self.send.side_effect = self.deny_brief
+        self.assertEqual(main.main(), 0)
+        day, = self.send.call_args.args[0]
+        self.assertEqual(day.dedup_key, self.day_key)
+        self.assertNotIn(short_id(self.day_key), self.stored())
+
+        # Even when all three denials are reported, only the followup is final.
+        followup = replace(day, dedup_key=self.sealed_departure())
+        trip = replace(self.trip, dedup_key="brief:trip:fake")
+        main._send_and_record([day, trip, followup], settings={})
+        self.assertIn(self.day_key, self.send.call_args.kwargs["denied"])
+        self.assertEqual(self.stored()[short_id(followup.dedup_key)]["status"], "skipped")
+        self.assertNotIn(short_id(trip.dedup_key), self.stored())
+        self.assertNotIn(short_id(self.day_key), self.stored())
+
     def test_suppressed_followup_without_delivery_retries(self):
         key = self.sealed_departure()
         def suppress(alerts, **kwargs):
