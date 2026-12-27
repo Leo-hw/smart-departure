@@ -148,7 +148,7 @@ class DeliveryOrderTests(unittest.TestCase):
             call.assert_not_called()
             self.assertEqual(self.send.call_count, 2)
 
-    def test_retry_after_skipped_first_and_sent_second_does_not_repeat_outfit(self):
+    def pending_third_after_skipped_first_and_sent_second(self):
         first, second = self.trip_candidates()
         dedup.mark_skipped_deliveries([first], settings={})
         dedup.mark_successful_deliveries([second], settings={})
@@ -157,12 +157,36 @@ class DeliveryOrderTests(unittest.TestCase):
         third = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
                                stage_label=stage.label)
         self.candidates.return_value.append(third)
+        return third
+
+    def test_retry_after_skipped_first_and_sent_second_does_not_repeat_outfit(self):
+        third = self.pending_third_after_skipped_first_and_sent_second()
         with patch.object(daily_brief, "call_day_brief") as call:
             self.assertEqual(main.main(), 0)
         call.assert_not_called()
         self.send.assert_called_once()
         self.assertEqual(self.send.call_args.args[0], [third])
         self.assertEqual(self.send.call_args.kwargs["extras"], {})
+
+    def test_retry_after_skipped_first_and_sent_second_passes_no_sealed_to_prepare(self):
+        self.pending_third_after_skipped_first_and_sent_second()
+        with patch.object(daily_brief, "call_day_brief") as call:
+            self.assertEqual(main.main(), 0)
+        self.assertEqual(self.prepare.call_args.kwargs["sealed_alerts"], [])
+        call.assert_not_called()
+        self.assertEqual(self.send.call_args.kwargs["extras"], {})
+
+    def test_retry_with_only_skipped_first_carries_it_as_sealed(self):
+        first, latest = self.trip_candidates()
+        self.failed.add(latest.dedup_key)
+        with patch.object(daily_brief, "call_day_brief", return_value=("가짜 코디", {}, None)):
+            self.assertEqual(main.main(), 1)
+            self.failed.clear()
+            self.prepare.reset_mock()
+            self.assertEqual(main.main(), 0)
+        self.prepare.assert_called_once()
+        sealed = self.prepare.call_args.kwargs["sealed_alerts"]
+        self.assertIn(first.dedup_key, [alert.dedup_key for alert in sealed])
 
     def test_sent_first_trip_prep_does_not_repeat_outfit(self):
         first, latest = self.trip_candidates()
