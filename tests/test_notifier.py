@@ -499,6 +499,79 @@ class NotifierTests(unittest.TestCase):
         self.assertTrue(sent.success)
         record.assert_called_once_with([second], settings=settings)
 
+    def test_http_response_format_error_continues_and_records_only_success(self):
+        env = {
+            "DISCORD_WEBHOOK_URL": "https://discord.test/webhook",
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "TELEGRAM_CHAT_ID": "synthetic-chat",
+        }
+        start = self.decision.event.start_time
+        first = PlainTextAlert("event-1", "key-1", start, "first")
+        second = PlainTextAlert("event-2", "key-2", start, "second")
+        marker = "SYNTHETIC_HTTP_MARKER"
+        for channel, field, response in (
+            ("discord", "content", _FakeResponse(status=204)),
+            ("telegram", "text", _FakeResponse(status=200, body=b'{"ok":true}')),
+        ):
+            settings = {"notification": {"enabled_channels": [channel]}}
+            for error in (http.client.BadStatusLine, http.client.LineTooLong):
+                with self.subTest(channel=channel, error=error.__name__):
+                    with patch.dict(os.environ, env), patch(
+                        "core.notifier.urllib.request.urlopen",
+                        side_effect=[error(marker), response],
+                    ) as urlopen, patch("main.mark_successful_deliveries") as record:
+                        failed, sent = main._send_and_record([first, second], settings=settings)
+
+                    self.assertEqual(urlopen.call_count, 2)
+                    self.assertEqual(
+                        [json.loads(call.args[0].data)[field] for call in urlopen.call_args_list],
+                        [first.text, second.text],
+                    )
+                    self.assertFalse(failed.success)
+                    self.assertEqual(failed.channel, channel)
+                    self.assertEqual(failed.event_id, first.event_id)
+                    self.assertEqual(failed.dedup_key, first.dedup_key)
+                    self.assertEqual(
+                        failed.error, f"{channel.title()} request failed: {error.__name__}"
+                    )
+                    for value in (marker, *env.values()):
+                        self.assertNotIn(value, failed.error)
+                    self.assertTrue(sent.success)
+                    self.assertEqual(sent.dedup_key, second.dedup_key)
+                    record.assert_called_once_with([second], settings=settings)
+
+    def test_http_response_format_error_does_not_prevent_next_channel(self):
+        env = {
+            "DISCORD_WEBHOOK_URL": "https://discord.test/webhook",
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "TELEGRAM_CHAT_ID": "synthetic-chat",
+        }
+        urls = {
+            "discord": env["DISCORD_WEBHOOK_URL"],
+            "telegram": "https://api.telegram.org/botsynthetic-token/sendMessage",
+        }
+        alert = PlainTextAlert("event-1", "key-1", self.decision.event.start_time, "first")
+        for channels, error, response in (
+            (["telegram", "discord"], http.client.BadStatusLine, _FakeResponse(status=204)),
+            (["discord", "telegram"], http.client.LineTooLong, _FakeResponse(200, b'{"ok":true}')),
+        ):
+            with self.subTest(channels=channels, error=error.__name__):
+                settings = {"notification": {"enabled_channels": channels}}
+                with patch.dict(os.environ, env), patch(
+                    "core.notifier.urllib.request.urlopen",
+                    side_effect=[error("SYNTHETIC_HTTP_MARKER"), response],
+                ) as urlopen, patch("main.mark_successful_deliveries") as record:
+                    deliveries = main._send_and_record([alert], settings=settings)
+
+                self.assertEqual(urlopen.call_count, 2)
+                self.assertEqual(
+                    [call.args[0].full_url for call in urlopen.call_args_list],
+                    [urls[channel] for channel in channels],
+                )
+                self.assertEqual([item.channel for item in deliveries], channels)
+                self.assertEqual([item.success for item in deliveries], [False, True])
+                record.assert_called_once_with([alert], settings=settings)
+
     def test_telegram_incomplete_read_does_not_prevent_discord_delivery(self):
         settings = {"notification": {"enabled_channels": ["telegram", "discord"]}}
         env_patch = {

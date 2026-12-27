@@ -501,7 +501,7 @@ def _post_json(
             error=f"{CHANNEL_LABELS.get(channel, channel)} returned status {exc.code}",
             dedup_key=dedup_key,
         )
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, http.client.BadStatusLine, http.client.LineTooLong) as exc:
         return NotificationDelivery(
             channel=channel,
             event_id=event_id,
