@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 import main as entrypoint
 from core.calendar_service import CalendarEvent
 from core.daily_brief import (
+    first_outing, first_outing_outfit_due,
     call_day_brief, day_request, morning_is_due, prepare_alert_extras, segment_weather_line,
 )
 from core.notifier import NotificationDelivery, format_scheduled_alert_message, send_notifications
@@ -60,6 +61,20 @@ class DailyBriefTests(unittest.TestCase):
         alerts = [ScheduledAlert("prep", s.alert_time, plan, stage_id=s.stage_id,
                                  stage_label=s.label) for s in stages]
         return event, plan, alerts
+
+    def test_first_outing_prefers_location(self):
+        event, _, _ = self.trip_preps()
+        earlier = replace(event, location="", start_time=NOW, event_id="fake-online")
+        self.assertEqual(first_outing([earlier, event]), event)
+        self.assertEqual(first_outing([earlier]), earlier)
+
+    def test_followup_requires_target_and_expires_at_start(self):
+        event, plan, (first, last) = self.trip_preps()
+        departure = ScheduledAlert("departure", plan.departure_time, plan)
+        self.assertEqual(first_outing_outfit_due([departure], [first], set(), plan.departure_time),
+                         {event.event_id})
+        self.assertFalse(first_outing_outfit_due([departure], [last], set(), plan.departure_time))
+        self.assertFalse(first_outing_outfit_due([departure], [first], set(), event.start_time))
 
     def test_sealed_first_prep_transfers_full_brief_to_latest(self):
         event, plan, (first, latest) = self.trip_preps()

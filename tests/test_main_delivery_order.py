@@ -104,6 +104,7 @@ class DeliveryOrderTests(unittest.TestCase):
         return self.candidates.return_value
 
     def test_prep_at_departure_sends_departure_only_and_records_skip(self):
+        main.outfit_enabled.return_value = False
         now = self.prep.plan.departure_time
         prep = replace(self.prep, evaluated_at=now)
         departure = replace(self.departure, evaluated_at=now)
@@ -114,6 +115,121 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual(main.main(), 0)
         self.send.assert_called_once()
         self.assertEqual(self.send.call_args.args[0], [departure])
+
+    def sealed_departure(self):
+        now = self.departure.alert_time
+        self.candidates.return_value = [replace(self.prep, evaluated_at=now), self.departure]
+        return "brief:first-outfit:" + now.date().isoformat()
+
+    def test_sealed_first_prep_at_departure_sends_outfit_after_departure(self):
+        key = self.sealed_departure()
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.trace[:5], [
+            ("send", [self.departure]), ("saved", [self.departure]), "trip", "events", "brief",
+        ])
+        followup, = self.send.call_args.args[0]
+        self.assertIsInstance(followup, PlainTextAlert)
+        self.assertEqual(followup.dedup_key, key)
+        self.assertEqual(followup.event_start, self.departure.plan.event_start)
+        self.assertEqual(followup.text, "🌤️ 오늘의 날씨와 옷차림\n\nday")
+        self.assertEqual(self.send.call_args.kwargs["pca_context"][key], {"day": True})
+
+    def test_first_outfit_followup_sent_once(self):
+        self.sealed_departure()
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(main.main(), 0)
+        main.call_day_brief.assert_called_once()
+        main.get_day_events.assert_called_once()
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_first_outfit_followup_failure_retries_without_departure_resend(self):
+        key = self.sealed_departure()
+        self.failed.add(key)
+        self.assertEqual(main.main(), 1)
+        self.assertNotIn(short_id(key), self.stored())
+        self.failed.clear()
+        self.candidates.return_value = [self.departure]
+        self.assertEqual(main.main(), 0)
+        self.assertEqual([c.args[0][0].dedup_key for c in self.send.call_args_list],
+                         [self.departure.dedup_key, key, key])
+        self.assertEqual(self.stored()[short_id(key)]["status"], "sent")
+
+    def test_first_outfit_skipped_when_prep_already_sent(self):
+        first, latest = self.trip_candidates()
+        dedup.mark_successful_deliveries([latest], settings={})
+        self.candidates.return_value = [replace(first, evaluated_at=self.departure.alert_time),
+                                        latest, replace(self.departure, plan=first.plan)]
+        self.assertEqual(main.main(), 0)
+        main.call_day_brief.assert_not_called()
+        main.get_day_events.assert_not_called()
+
+    def test_first_outfit_skipped_when_morning_brief_sent_or_due(self):
+        self.sealed_departure()
+        self.morning.return_value = True
+        self.assertEqual(main.main(), 0)
+        self.assertEqual([a.dedup_key for a in self.send.call_args.args[0]], [self.day_key])
+        self.morning.return_value = False
+        self.assertEqual(main.main(), 0)
+        main.call_day_brief.assert_called_once()
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_first_outfit_brief_failure_keeps_departure(self):
+        self.sealed_departure()
+        for reason in ("timeout", "request_error", "calendar_error"):
+            if reason == "calendar_error":
+                main.get_day_events.side_effect = RuntimeError()
+            main.call_day_brief.side_effect = None
+            main.call_day_brief.return_value = (None, None, reason)
+            self.assertEqual(main.main(), 0)
+            self.assertIn("outfit=skipped reason=" + reason, self.out.getvalue())
+        self.send.assert_called_once()
+        self.assertEqual(self.stored()[short_id(self.departure.dedup_key)]["status"], "sent")
+
+    def test_missing_calendar_skips_followup(self):
+        self.sealed_departure()
+        main.get_day_events.side_effect = None
+        main.get_day_events.return_value = None
+        self.assertEqual(main.main(), 0)
+        self.assertIn("outfit=skipped reason=calendar_error", self.out.getvalue())
+        main.call_day_brief.assert_not_called()
+        self.send.assert_called_once()
+
+    def test_failed_departure_waits_for_success_before_followup(self):
+        self.sealed_departure()
+        self.failed.add(self.departure.dedup_key)
+        self.assertEqual(main.main(), 1)
+        main.get_day_events.assert_not_called()
+        self.failed.clear()
+        self.assertEqual(main.main(), 0)
+        main.call_day_brief.assert_called_once()
+
+    def test_second_event_departure_gets_no_followup(self):
+        self.sealed_departure()
+        main.get_day_events.side_effect = None
+        main.get_day_events.return_value = [
+            CalendarEvent("fake", "fake", self.departure.alert_time, "fake-earlier"),
+            CalendarEvent("fake", "fake", self.departure.plan.event_start, self.departure.event_id),
+        ]
+        self.assertEqual(main.main(), 0)
+        main.call_day_brief.assert_not_called()
+
+    def test_departure_update_gets_no_followup(self):
+        self.sealed_departure()
+        self.candidates.return_value.pop()
+        self.updates.return_value = [self.update]
+        self.assertEqual(main.main(), 0)
+        main.get_day_events.assert_not_called()
+
+    def test_suppressed_followup_without_delivery_retries(self):
+        key = self.sealed_departure()
+        def suppress(alerts, **kwargs):
+            return [] if alerts[0].dedup_key == key else self.fake_send(alerts, **kwargs)
+
+        self.send.side_effect = suppress
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(main.main(), 0)
+        self.assertNotIn(short_id(key), self.stored())
+        self.assertEqual(main.call_day_brief.call_count, 2)
 
     def test_missed_trip_prep_sends_latest_with_outfit_once(self):
         first, latest = self.trip_candidates()

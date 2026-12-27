@@ -223,6 +223,25 @@ def brief_target(alert: ScheduledAlert, first_event_id: str) -> bool:
     return alert.stage_id == target.stage_id
 
 
+def first_outing(ordered_events: list[CalendarEvent]) -> CalendarEvent | None:
+    if not ordered_events:
+        return None
+    return next((event for event in ordered_events if event.location), ordered_events[0])
+
+
+def first_outing_outfit_due(
+    departures: Iterable[ScheduledAlert], skipped: Iterable[ScheduledAlert],
+    sent_events: set[str], now: datetime,
+) -> set[str]:
+    """Narrow candidates before the calendar lookup confirms the first outing."""
+    targets = {a.event_id for a in skipped if brief_target(a, a.event_id)}
+    return {
+        a.event_id for a in departures
+        if a.alert_type == "departure" and a.plan.departure_time <= now < a.plan.event_start
+        and a.event_id in targets and a.event_id not in sent_events
+    }
+
+
 def prepare_alert_extras(
     alerts: Iterable[ScheduledAlert],
     events: Iterable[CalendarEvent],
@@ -243,10 +262,10 @@ def prepare_alert_extras(
         return {}, []
     ordered_events = sorted(events, key=lambda event: event.start_time)
     all_plans = list(plans)
-    if not ordered_events:
+    outing = first_outing(ordered_events)
+    if outing is None:
         return {}, []
-    first_outing = next((event for event in ordered_events if event.location), ordered_events[0])
-    first_id = first_outing.event_id
+    first_id = outing.event_id
     target_sealed = any(brief_target(alert, first_id) for alert in sealed_alerts)
     by_id = {event.event_id: event for event in ordered_events}
     extras: dict[str, str] = {}

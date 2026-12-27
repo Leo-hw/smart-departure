@@ -14,6 +14,8 @@ from core.daily_brief import (
     call_day_brief,
     day_request,
     due_trip_briefs,
+    first_outing,
+    first_outing_outfit_due,
     is_trip,
     morning_brief_wanted,
     morning_failure_text,
@@ -33,6 +35,7 @@ from core.notifier import NotificationDelivery, PlainTextAlert, send_failure_not
 from core.privacy import safe_exception_label, short_id
 from core.scheduler import (
     ScheduledAlert,
+    _get_prep_stages,
     get_alert_candidates,
     get_departure_update_candidates,
     load_or_build_daily_schedule,
@@ -135,6 +138,25 @@ def _send_and_record(
     return deliveries
 
 
+def _outfit_history(
+    previous: list[ScheduledAlert], departures: list[ScheduledAlert],
+) -> tuple[list[ScheduledAlert], set[str], list[ScheduledAlert]]:
+    prior = {a.dedup_key: a for a in previous if a.alert_type == "prep"}
+    # On retry the scheduler may already have expired all prep candidates.
+    for departure in departures:
+        for stage in _get_prep_stages(departure.plan):
+            prep = ScheduledAlert("prep", stage.alert_time, departure.plan,
+                                  stage_id=stage.stage_id, stage_label=stage.label)
+            prior.setdefault(prep.dedup_key, prep)
+    items = [*departures, *prior.values()]
+    statuses = get_record_statuses(items) if items else []
+    sent_departures = [a for a, status in zip(departures, statuses) if status == "sent"]
+    records = list(zip(prior.values(), statuses[len(departures):]))
+    sent = {a.event_id for a, status in records if status == "sent"}
+    carried = [a for a, status in records if status == "skipped" and a.event_id not in sent]
+    return sent_departures, sent, carried
+
+
 def main() -> int:
     settings = None
     outfit_skips: list[str] = []
@@ -181,12 +203,38 @@ def main() -> int:
             if morning_due and trip_today:
                 morning_skips.append("trip_brief_today")
             prep_pending = any(alert.alert_type == "prep" for alert in remaining_alerts)
-            if prep_pending or morning_due:
+            followup = None
+            skipped = list(sealed_alerts)
+            already = []
+            try:
+                active_departures = [
+                    a for a in alert_candidates
+                    if a.alert_type == "departure" and a.plan.departure_time <= now < a.plan.event_start
+                ]
+                sent_departures, sent_events, carried = _outfit_history(
+                    dedup_skipped_alerts, active_departures
+                )
+                sealed_keys = {a.dedup_key for a in sealed_alerts}
+                skipped.extend(a for a in carried if a.dedup_key not in sealed_keys)
+                eligible = first_outing_outfit_due(sent_departures, skipped, sent_events, now)
+                if prep_pending or eligible:
+                    _, already = filter_pending_decisions(
+                        [_day_candidate("brief:day", now)], settings=settings
+                    )
+                if eligible and not already:
+                    candidate = _day_candidate("brief:first-outfit", now)
+                    pending, _ = filter_pending_decisions([candidate], settings=settings)
+                    if pending:
+                        followup = candidate
+            except Exception:
+                outfit_skips.append("request_error")
+            if prep_pending or morning_due or followup:
                 try:
                     day_events = get_day_events(now.date())
                 except Exception:
-                    outfit_skips.append("calendar_error")
                     day_events = None
+                if day_events is None:
+                    outfit_skips.append("calendar_error")
                     if morning_due and not trip_today:
                         pending_briefs, _ = filter_pending_decisions(
                             [_day_candidate("brief:day", now)], settings=settings
@@ -200,29 +248,37 @@ def main() -> int:
                 if day_events is not None:
                     if prep_pending:
                         try:
-                            _, already = filter_pending_decisions(
-                                [_day_candidate("brief:day", now)], settings=settings
-                            )
-                            prior_preps = [a for a in dedup_skipped_alerts if a.alert_type == "prep"]
-                            statuses = get_record_statuses(prior_preps) if prior_preps else []
-                            sent_events = {
-                                a.event_id for a, status in zip(prior_preps, statuses)
-                                if status == "sent"
-                            }
-                            carried_skipped = [
-                                a for a, status in zip(prior_preps, statuses)
-                                if status == "skipped" and a.event_id not in sent_events
-                            ]
                             extras, reasons = prepare_alert_extras(
                                 remaining_alerts, day_events, plans, settings, now.date(),
-                                sealed_alerts=[*sealed_alerts, *carried_skipped],
+                                sealed_alerts=skipped,
                                 morning_sent=bool(already), pca_context=pca_context,
                             )
                             outfit_skips.extend(reasons)
                         except Exception:
                             outfit_skips.append("request_error")
+                    morning_planned = morning_due and not trip_today and morning_brief_wanted(
+                        now.date(), day_events, plans, settings
+                    )
+                    if followup and not morning_planned:
+                        try:
+                            outing = first_outing(sorted(day_events, key=lambda e: e.start_time))
+                            if outing and outing.event_id in eligible and now < outing.start_time:
+                                text, summary, reason = call_day_brief(
+                                    day_request(now.date(), day_events, plans, settings, include_commute=True)
+                                )
+                                if reason:
+                                    outfit_skips.append(reason)
+                                elif text and datetime.now(now.tzinfo) < outing.start_time:
+                                    if summary:
+                                        pca_context[followup.dedup_key] = summary
+                                    morning_alerts.append(replace(
+                                        followup, event_start=outing.start_time,
+                                        text="🌤️ 오늘의 날씨와 옷차림\n\n" + text,
+                                    ))
+                        except Exception:
+                            outfit_skips.append("request_error")
                     if morning_due and not trip_today:
-                        if not morning_brief_wanted(now.date(), day_events, plans, settings):
+                        if not morning_planned:
                             morning_skips.append("events_present_no_commute")
                         else:
                             candidate = _day_candidate("brief:day", now)
