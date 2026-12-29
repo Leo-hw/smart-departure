@@ -15,6 +15,7 @@ from core.calendar_service import CalendarEvent
 from core.dedup import (
     filter_pending_decisions,
     get_record_statuses,
+    get_sent_departure_time,
     mark_skipped_deliveries,
     mark_successful_deliveries,
 )
@@ -58,6 +59,59 @@ class DedupTests(unittest.TestCase):
             self.assertEqual(get_record_statuses(items, self.now), ["sent", "skipped", None])
             expired = plan.event_start + timedelta(minutes=60, seconds=1)
             self.assertEqual(get_record_statuses(items, expired), [None, None, None])
+
+    def test_mixed_records_survive_datetime_overflow(self):
+        plan = self._plan()
+        items = [ScheduledAlert("prep", self.now, plan, stage_id=str(i)) for i in range(5)]
+        sent, conversion, addition, skipped, unsent = items
+        start = plan.event_start.isoformat()
+        records = {
+            short_id(sent.dedup_key): {"status": "sent", "event_start": start},
+            short_id(conversion.dedup_key): {
+                "status": "sent", "event_start": "9999-12-31T23:30:00+00:00",
+            },
+            short_id(addition.dedup_key): {
+                "status": "sent", "event_start": "9999-12-31T23:30:00+09:00",
+            },
+            short_id(skipped.dedup_key): {"status": "skipped", "event_start": start},
+        }
+        self.sent_alerts_path.write_text(json.dumps(records), encoding="utf-8")
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            self.assertEqual(
+                get_record_statuses(items, self.now), ["sent", None, None, "skipped", None],
+            )
+            pending, duplicates = filter_pending_decisions(items, self.settings, self.now)
+
+        self.assertEqual(pending, [conversion, addition, unsent])
+        self.assertEqual(duplicates, [sent, skipped])
+        expected = {key: records[key] for key in (short_id(sent.dedup_key), short_id(skipped.dedup_key))}
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), expected)
+
+    def test_expiry_boundary_with_overflow_record(self):
+        start = self.decision.event.start_time
+        records = {
+            short_id("overflow"): {"status": "sent", "event_start": "9999-12-31T23:30:00+09:00"},
+            short_id(self.decision.event.event_id): {"status": "sent", "event_start": start.isoformat()},
+        }
+        self.sent_alerts_path.write_text(json.dumps(records), encoding="utf-8")
+        boundary = start + timedelta(minutes=60)
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            self.assertEqual(get_record_statuses([self.decision], boundary), ["sent"])
+            self.assertEqual(get_record_statuses([self.decision], boundary + timedelta(seconds=1)), [None])
+
+    def test_invalid_departure_time_overflow_preserves_sent_status(self):
+        plan = self._plan()
+        item = ScheduledAlert("departure", plan.departure_time, plan)
+        record = {
+            "status": "sent",
+            "event_start": plan.event_start.isoformat(),
+            "departure_time": "9999-12-31T23:30:00+00:00",
+        }
+        self.sent_alerts_path.write_text(json.dumps({short_id(item.dedup_key): record}), encoding="utf-8")
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            self.assertIsNone(get_sent_departure_time(item, self.now))
+            self.assertEqual(get_record_statuses([item], self.now), ["sent"])
 
     def _write_record(self):
         self.sent_alerts_path.parent.mkdir(parents=True, exist_ok=True)

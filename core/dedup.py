@@ -150,10 +150,10 @@ def _prune_expired_records(
         if not isinstance(event_start, str):
             continue
         try:
-            event_start_dt = _parse_datetime(event_start)
-        except ValueError:
+            expires_at = _parse_datetime(event_start) + timedelta(minutes=60)
+        except (ValueError, OverflowError):
             continue
-        if now <= event_start_dt + timedelta(minutes=60):
+        if now <= expires_at:
             active_records[dedup_key] = record
     return active_records
 
@@ -182,7 +182,7 @@ def get_sent_departure_time(
         return None
     try:
         return _parse_datetime(value)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
