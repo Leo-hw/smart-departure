@@ -482,6 +482,60 @@ class MapsServiceTests(unittest.TestCase):
                     self.assertIsNone(result.route_guide)
                     self.assertEqual(result.provider, provider)
 
+    def test_cache_timestamp_validity_boundaries(self):
+        route = ("Test Origin", "Test Destination", "transit")
+        key = maps_service._cache_key(*route)
+        now = self.fixed_now
+        cases = (
+            ((now + timedelta(seconds=1)).isoformat(), None),
+            ("2099-01-01T00:00:00Z", None),
+            (now.isoformat(), 20),
+            ((now - timedelta(minutes=1)).isoformat(), 20),
+            ((now - timedelta(hours=6)).isoformat(), 20),
+            ((now - timedelta(hours=6, seconds=1)).isoformat(), None),
+            (now.astimezone(timezone(timedelta(hours=9))).isoformat(), 20),
+        )
+        with self._patch_context():
+            for cached_at, expected in cases:
+                with self.subTest(cached_at=cached_at):
+                    entry = {"duration_minutes": 20, "cached_at": cached_at}
+                    self.cache_path.write_text(json.dumps({key: entry}), encoding="utf-8")
+                    self.assertEqual(maps_service._read_fresh_cache(*route), expected)
+
+    def test_future_cached_at_falls_back_to_estimate_when_api_fails(self):
+        origin = "Test Origin"
+        destination = "Test Destination"
+        environment = {
+            "GOOGLE_MAPS_API_KEY": "test-key",
+            "KAKAO_REST_API_KEY": "test-key",
+        }
+
+        with self._patch_context(), patch.dict(
+            "os.environ", environment, clear=True
+        ), patch.object(
+            maps_service.urllib.request,
+            "urlopen",
+            side_effect=maps_service.urllib.error.URLError("network down"),
+        ):
+            cases = (
+                (self.fixed_now + timedelta(seconds=1), 30, "estimate", True),
+                (self.fixed_now - timedelta(minutes=1), 20, "cache", False),
+            )
+            for mode, provider in (("transit", "google"), ("driving", "kakao")):
+                key = maps_service._cache_key(origin, destination, mode)
+                for cached_at, duration, source, estimated in cases:
+                    with self.subTest(mode=mode, cached_at=cached_at):
+                        entry = {"duration_minutes": 20, "cached_at": cached_at.isoformat()}
+                        self.cache_path.write_text(json.dumps({key: entry}), encoding="utf-8")
+
+                        result = maps_service.get_travel_time(origin, destination, mode)
+
+                        self.assertEqual(result.duration_minutes, duration)
+                        self.assertEqual(result.source, source)
+                        self.assertIs(result.is_estimated, estimated)
+                        self.assertEqual(result.provider, provider)
+                        self.assertIsNone(result.route_guide)
+
     def test_invalid_cached_duration_falls_back_to_estimate(self):
         origin = "Test Origin"
         destination = "Test Destination"

@@ -108,7 +108,8 @@ def _read_fresh_cache(origin: str, destination: str, transport_mode: str) -> Opt
     except ValueError:
         return None
 
-    if _utcnow() - cached_at_dt.astimezone(timezone.utc) > _CACHE_TTL:
+    elapsed = _utcnow() - cached_at_dt.astimezone(timezone.utc)
+    if elapsed < timedelta(0) or elapsed > _CACHE_TTL:
         return None
 
     return duration
