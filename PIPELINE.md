@@ -175,7 +175,7 @@
 | T-072 | 발송 기록을 못 써도 같은 출발 알림이 반복되지 않게 막기 | Codex | CLOSED | T-065 | - **로드맵 자동 계획 12/27 — 근거 GOALS.md: "준비·출발·코디 알림이 겹치거나 빠지지 않게 한다."** **사용자 결정(디스코드 12/27):** (1) B 안 함 |
 | T-073 | 지도 캐시의 JSON 중첩 오류가 출발 알림을 막지 않게 처리 | Codex | DONE | T-070 | - **로드맵 자동 계획 12/29 — 근거 GOALS.md: "지도나 다른 봇이 응답하지 않아도 출발 알림은 제때 나가게 한다."** |
 | T-074 | 발송 기록 한 건의 날짜 범위 오류로 전체 알림이 중단되는 문제 방지 | Codex | DONE | - | - **로드맵 자동 계획 12/29 — 근거 GOALS.md: "준비·출발·코디 알림이 겹치거나 빠지지 않게 한다."** |
-| T-075 | 미래 시각으로 저장된 지도 캐시의 무기한 재사용 방지 | Codex | TODO | - | - **코드 점검 자동 계획 12/29 — 근거 core/maps_service.py: "if _utcnow() - cached_at_dt.astimezone(timezone.utc) > _CACHE_TTL:"** |
+| T-075 | 미래 시각으로 저장된 지도 캐시의 무기한 재사용 방지 | Codex | DONE | - | - **코드 점검 자동 계획 12/29 — 근거 core/maps_service.py: "if _utcnow() - cached_at_dt.astimezone(timezone.utc) > _CACHE_TTL:"** |
 <!-- QUEUE:END -->
 
 ---
