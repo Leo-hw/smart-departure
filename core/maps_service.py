@@ -76,7 +76,7 @@ def _load_cache() -> Dict[str, Dict[str, Any]]:
             payload = json.load(handle)
     except FileNotFoundError:
         return {}
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError):
         return {}
 
     return payload if isinstance(payload, dict) else {}

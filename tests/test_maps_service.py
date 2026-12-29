@@ -449,6 +449,39 @@ class MapsServiceTests(unittest.TestCase):
             self.assertEqual(result.source, "estimate")
             self.assertFalse(self.cache_path.exists())
 
+    def test_deep_json_cache_falls_back_to_estimate(self):
+        depth = max(100_000, sys.getrecursionlimit() * 2)
+        body = b"[" * depth + b"0" + b"]" * depth
+        with self.assertRaises(RecursionError):
+            json.loads(body)
+
+        origin = "Test Origin"
+        destination = "Test Destination"
+        environment = {
+            "GOOGLE_MAPS_API_KEY": "test-key",
+            "KAKAO_REST_API_KEY": "test-key",
+        }
+
+        with self._patch_context(), patch.dict(
+            "os.environ", environment, clear=True
+        ), patch.object(
+            maps_service.urllib.request,
+            "urlopen",
+            side_effect=maps_service.urllib.error.URLError("network down"),
+        ):
+            self.cache_path.write_bytes(body)
+            self.assertEqual(maps_service._load_cache(), {})
+
+            for mode, provider in (("transit", "google"), ("driving", "kakao")):
+                with self.subTest(mode=mode):
+                    result = maps_service.get_travel_time(origin, destination, mode)
+
+                    self.assertEqual(result.duration_minutes, 30)
+                    self.assertIs(result.is_estimated, True)
+                    self.assertEqual(result.source, "estimate")
+                    self.assertIsNone(result.route_guide)
+                    self.assertEqual(result.provider, provider)
+
     def test_invalid_cached_duration_falls_back_to_estimate(self):
         origin = "Test Origin"
         destination = "Test Destination"
