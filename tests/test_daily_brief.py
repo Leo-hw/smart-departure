@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 import main as entrypoint
 from core.calendar_service import CalendarEvent
 from core.daily_brief import (
+    _outfit_occasion,
     first_outing, first_outing_outfit_due,
     call_day_brief, day_request, morning_is_due, prepare_alert_extras, segment_weather_line,
 )
@@ -61,6 +62,12 @@ class DailyBriefTests(unittest.TestCase):
         alerts = [ScheduledAlert("prep", s.alert_time, plan, stage_id=s.stage_id,
                                  stage_label=s.label) for s in stages]
         return event, plan, alerts
+
+    def test_outfit_tone_can_differ_from_prep_profile(self):
+        settings = {"prep_profiles": {"interview": {"outfit_occasion": "semi_formal"}, "formal": {}}}
+        self.assertEqual(_outfit_occasion("interview", settings), "semi_formal")
+        self.assertEqual(_outfit_occasion("formal", settings), "formal")
+        self.assertEqual(_outfit_occasion("casual", {}), "casual")
 
     def test_first_outing_prefers_location(self):
         event, _, _ = self.trip_preps()

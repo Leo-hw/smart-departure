@@ -34,8 +34,18 @@ commute:
   return: "19:00"
 
 prep_profiles:
+  interview:
+    keywords: ["면접", "인터뷰"]
+    outfit_occasion: "semi_formal"
+    stages:
+      - label: "샤워 & 준비 시작"
+        minutes_before_departure: 120
+      - label: "옷 입기 (깔끔하게)"
+        minutes_before_departure: 45
+      - label: "출발"
+        minutes_before_departure: 0
   formal:
-    keywords: ["면접", "인터뷰", "결혼식", "웨딩", "장례", "발표", "프레젠테이션", "비즈니스 미팅"]
+    keywords: ["결혼식", "웨딩", "장례", "발표", "프레젠테이션", "비즈니스 미팅"]
     stages:
       - label: "샤워 & 준비 시작"
         minutes_before_departure: 120

@@ -115,11 +115,18 @@ def day_request(
                 "end": (event.end_time or event.start_time + timedelta(hours=1)).isoformat(),
                 "title": event.summary,
                 "location": event.location,
-                "occasion": by_id[event.event_id].occasion if event.event_id in by_id else "casual",
+                "occasion": _outfit_occasion(by_id[event.event_id].occasion, settings)
+                if event.event_id in by_id else "casual",
             }
             for event in ordered
         ],
     }
+
+
+def _outfit_occasion(occasion: str, settings: dict[str, Any]) -> str:
+    """Return the outfit tone for a prep profile (its own name unless overridden)."""
+    profile = settings.get("prep_profiles", {}).get(occasion) or {}
+    return str(profile.get("outfit_occasion") or occasion)
 
 
 def morning_brief_wanted(

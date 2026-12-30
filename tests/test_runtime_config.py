@@ -106,7 +106,7 @@ class RuntimeConfigTests(unittest.TestCase):
         for parser, module in (("PyYAML", yaml), ("fallback", None)):
             with self.subTest(parser=parser), patch.dict("sys.modules", {"yaml": module}):
                 profiles = load_settings()["prep_profiles"]
-                self.assertEqual(set(profiles), {"formal", "semi_formal", "casual", "travel", "sports"})
+                self.assertEqual(set(profiles), {"interview", "formal", "semi_formal", "casual", "travel", "sports"})
                 self.assertEqual(profiles["formal"]["stages"][0]["minutes_before_departure"], 120)
 
     def test_get_enabled_channels_normalizes_unique_values(self):

@@ -75,7 +75,9 @@ class SchedulerTests(unittest.TestCase):
 
     def test_occasion_priority_and_override(self):
         event = CalendarEvent("면접 후 데이트", "강남", self.now, "event-1")
-        self.assertEqual(classify_occasion(event, self.settings), "formal")
+        self.assertEqual(classify_occasion(event, self.settings), "interview")
+        wedding = CalendarEvent("결혼식", "강남", self.now, "event-4")
+        self.assertEqual(classify_occasion(wedding, self.settings), "formal")
         overridden = CalendarEvent("면접", "강남", self.now, "event-2", occasion_override="sports")
         self.assertEqual(classify_occasion(overridden, self.settings), "sports")
         unknown = CalendarEvent("일상", "강남", self.now, "event-3", occasion_override="unknown")
@@ -99,7 +101,7 @@ class SchedulerTests(unittest.TestCase):
 
     def test_stage_profile_offsets(self):
         expected = {
-            "formal": [120, 45], "semi_formal": [90, 30],
+            "interview": [120, 45], "formal": [120, 45], "semi_formal": [90, 30],
             "casual": [60], "travel": [180, 30], "sports": [30],
         }
         from core.scheduler import _build_stages

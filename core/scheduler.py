@@ -403,7 +403,7 @@ def classify_occasion(event: CalendarEvent, settings: dict[str, Any]) -> str:
     override = event.occasion_override
     if override in profiles:
         return override
-    for name in ("formal", "semi_formal", "travel", "sports"):
+    for name in ("interview", "formal", "semi_formal", "travel", "sports"):
         keywords = profiles.get(name, {}).get("keywords", [])
         if any(str(keyword).casefold() in event.summary.casefold() for keyword in keywords):
             return name
