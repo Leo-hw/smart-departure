@@ -47,6 +47,30 @@ class _FakeService:
         return self._events
 
 
+class _PagedEventsResource:
+    """Responses keyed by (calendarId, pageToken or None)."""
+
+    def __init__(self, responses: dict):
+        self.responses = responses
+        self.calls: list[dict] = []
+        self.requests: list[_FakeRequest] = []
+
+    def list(self, **kwargs):
+        self.calls.append(kwargs)
+        key = (kwargs["calendarId"], kwargs.get("pageToken"))
+        request = _FakeRequest(self.responses.get(key, {"items": []}))
+        self.requests.append(request)
+        return request
+
+
+class _PagedFakeService:
+    def __init__(self, responses: dict):
+        self._events = _PagedEventsResource(responses)
+
+    def events(self):
+        return self._events
+
+
 class CalendarServiceTests(unittest.TestCase):
     def setUp(self):
         self.settings = {
@@ -407,6 +431,133 @@ class CalendarServiceTests(unittest.TestCase):
                     with self.assertRaises(type(failure)):
                         calendar_service.get_upcoming_events()
                 self.assertEqual(len(service.events().calls), 1)
+
+    def _paged_target(self, event_id="fake-target", hour=1):
+        return {
+            "id": event_id, "summary": "가상 일정", "location": "가상 장소",
+            "start": {"dateTime": f"2026-04-15T0{hour}:00:00Z"},
+            "end": {"dateTime": f"2026-04-15T0{hour}:30:00Z"},
+        }
+
+    def _two_pages(self, second_item):
+        return _PagedFakeService({
+            ("calendar-a", None): {
+                "items": [{"id": "fake-noise", "summary": "가상 메모",
+                           "start": {"dateTime": "2026-04-15T00:30:00Z"}}],
+                "nextPageToken": "t1",
+            },
+            ("calendar-a", "t1"): {"items": [second_item]},
+        })
+
+    def _assert_paged_calls(self, service, time_max):
+        calls = service.events().calls
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("pageToken", calls[0])
+        self.assertEqual(calls[1]["pageToken"], "t1")
+        base = dict(calls[0])
+        for call in calls:
+            self.assertEqual({k: v for k, v in call.items() if k != "pageToken"}, base)
+        self.assertEqual(base["timeMax"], time_max)
+        for key in ("calendarId", "timeMin", "singleEvents", "orderBy", "timeZone"):
+            self.assertIn(key, base)
+        self.assertTrue(all(
+            r.num_retries == calendar_service.CALENDAR_API_RETRIES for r in service.events().requests
+        ))
+
+    def test_get_upcoming_events_reads_events_only_on_second_page(self):
+        service = self._two_pages(self._paged_target())
+        with self._calendar_context("calendar-a", service):
+            events = calendar_service.get_upcoming_events()
+        self.assertEqual([e.event_id for e in events], ["fake-target"])
+        self._assert_paged_calls(service, "2026-04-15T12:00:00+09:00")
+
+    def test_get_day_events_reads_events_only_on_second_page(self):
+        service = self._two_pages(self._paged_target())
+        with self._calendar_context("calendar-a", service):
+            events = calendar_service.get_day_events(date(2026, 4, 15))
+        self.assertEqual([e.event_id for e in events], ["fake-noise", "fake-target"])
+        self._assert_paged_calls(service, "2026-04-16T00:00:00+09:00")
+
+    def test_get_trip_candidates_reads_events_only_on_second_page(self):
+        trip = {"id": "fake-trip", "summary": "가상 여행",
+                "start": {"date": "2026-04-15"}, "end": {"date": "2026-04-17"}}
+        service = self._two_pages(trip)
+        with self._calendar_context("calendar-a", service):
+            candidates = calendar_service.get_trip_candidates(date(2026, 4, 15))
+        self.assertEqual([e.event_id for e in candidates], ["fake-trip"])
+        self._assert_paged_calls(service, "2026-04-17T00:00:00+09:00")
+
+    def test_paginated_duplicate_event_ids_are_returned_once(self):
+        dup = self._paged_target("fake-dup")
+        service = _PagedFakeService({
+            ("calendar-a", None): {"items": [dup], "nextPageToken": "t1"},
+            ("calendar-a", "t1"): {"items": [dup]},
+            ("calendar-b", None): {"items": [dup], "nextPageToken": "t2"},
+            ("calendar-b", "t2"): {"items": [dup, self._paged_target("fake-other", 2)]},
+        })
+        with self._calendar_context("calendar-a,calendar-b", service):
+            events = calendar_service.get_upcoming_events()
+        self.assertEqual([e.event_id for e in events], ["fake-dup", "fake-other"])
+
+    def test_second_page_unavailable_skips_only_that_calendar(self):
+        secret_id = "fake-private-calendar-id@example.com"
+        secret_body = "fake-private-response-body"
+        for status, reason in ((404, "notFound"), (403, "forbidden")):
+            with self.subTest(status=status):
+                service = _PagedFakeService({
+                    (secret_id, None): {"items": [self._paged_target("fake-partial")],
+                                        "nextPageToken": "t1"},
+                    (secret_id, "t1"): self._http_error(status, reason, secret_body),
+                    ("healthy", None): {"items": [self._paged_target("fake-ok", 2)]},
+                })
+                stderr = io.StringIO()
+                with self._calendar_context(f"{secret_id},healthy", service), redirect_stderr(stderr):
+                    events = calendar_service.get_upcoming_events()
+                self.assertEqual([e.event_id for e in events], ["fake-ok"])
+                self.assertEqual(stderr.getvalue().count("slot=1"), 1)
+                self.assertIn(f"slot=1 status={status}", stderr.getvalue())
+                self.assertNotIn(secret_id, stderr.getvalue())
+                self.assertNotIn(secret_body, stderr.getvalue())
+
+        service = _PagedFakeService({
+            ("only", None): {"items": [], "nextPageToken": "t1"},
+            ("only", "t1"): self._http_error(404, "notFound"),
+        })
+        with self._calendar_context("only", service), redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "All configured calendars are unavailable"):
+                calendar_service.get_upcoming_events()
+
+    def test_second_page_global_error_is_not_swallowed(self):
+        for failure in (self._http_error(403, "quotaExceeded"), self._http_error(500, "backendError")):
+            with self.subTest(status=failure.resp.status):
+                service = _PagedFakeService({
+                    ("first", None): {"items": [], "nextPageToken": "t1"},
+                    ("first", "t1"): failure,
+                    ("next", None): {"items": []},
+                })
+                with self._calendar_context("first,next", service):
+                    with self.assertRaises(HttpError):
+                        calendar_service.get_upcoming_events()
+                self.assertEqual([c["calendarId"] for c in service.events().calls], ["first", "first"])
+
+    def test_repeated_page_token_raises_instead_of_looping(self):
+        service = _PagedFakeService({
+            ("calendar-a", None): {"items": [], "nextPageToken": "t1"},
+            ("calendar-a", "t1"): {"items": [], "nextPageToken": "t1"},
+        })
+        with self._calendar_context("calendar-a", service):
+            with self.assertRaisesRegex(RuntimeError, "repeated"):
+                calendar_service.get_upcoming_events()
+        self.assertEqual(len(service.events().calls), 2)
+
+    def test_page_limit_raises_instead_of_truncating(self):
+        responses = {("calendar-a", None if i == 0 else f"t{i}"): {"items": [], "nextPageToken": f"t{i + 1}"}
+                     for i in range(calendar_service.MAX_CALENDAR_PAGES + 1)}
+        service = _PagedFakeService(responses)
+        with self._calendar_context("calendar-a", service):
+            with self.assertRaisesRegex(RuntimeError, "exceeded"):
+                calendar_service.get_upcoming_events()
+        self.assertEqual(len(service.events().calls), calendar_service.MAX_CALENDAR_PAGES)
 
     def _calendar_context(self, calendar_ids, service):
         from contextlib import ExitStack

@@ -20,6 +20,7 @@ SCOPES = ("https://www.googleapis.com/auth/calendar.readonly",)
 ALLOWED_TRANSPORT_OVERRIDES = {"transit", "driving", "walking"}
 DEFAULT_CALENDAR_TIMEOUT_SECONDS = 10
 CALENDAR_API_RETRIES = 3
+MAX_CALENDAR_PAGES = 20
 GLOBAL_403_REASONS = {
     "accessNotConfigured",
     "authError",
@@ -74,18 +75,7 @@ def get_trip_candidates(day: date) -> list[TripEvent]:
 
     for slot, calendar_id in enumerate(calendar_ids, start=1):
         try:
-            response = (
-                service.events()
-                .list(
-                    calendarId=calendar_id,
-                    timeMin=window_start.isoformat(),
-                    timeMax=window_end.isoformat(),
-                    singleEvents=True,
-                    orderBy="startTime",
-                    timeZone="Asia/Seoul",
-                )
-                .execute(num_retries=CALENDAR_API_RETRIES)
-            )
+            items = _list_calendar_items(service, calendar_id, window_start, window_end)
         except HttpError as exc:
             status = int(exc.resp.status)
             if status not in {403, 404} or _is_global_403(exc):
@@ -98,7 +88,7 @@ def get_trip_candidates(day: date) -> list[TripEvent]:
 
         accessible_calendars += 1
 
-        for item in response.get("items", []):
+        for item in items:
             event = _normalize_trip_candidate(item)
             if event is None:
                 continue
@@ -183,18 +173,7 @@ def _get_events_between(
 
     for slot, calendar_id in enumerate(calendar_ids, start=1):
         try:
-            response = (
-                service.events()
-                .list(
-                    calendarId=calendar_id,
-                    timeMin=window_start.isoformat(),
-                    timeMax=window_end.isoformat(),
-                    singleEvents=True,
-                    orderBy="startTime",
-                    timeZone="Asia/Seoul",
-                )
-                .execute(num_retries=CALENDAR_API_RETRIES)
-            )
+            items = _list_calendar_items(service, calendar_id, window_start, window_end)
         except HttpError as exc:
             status = int(exc.resp.status)
             if status not in {403, 404} or _is_global_403(exc):
@@ -207,7 +186,7 @@ def _get_events_between(
 
         accessible_calendars += 1
 
-        for item in response.get("items", []):
+        for item in items:
             event = _normalize_event(item, include_unlocated=include_unlocated)
             if event is None:
                 continue
@@ -223,6 +202,33 @@ def _get_events_between(
 
     events.sort(key=lambda event: event.start_time)
     return events
+
+
+def _list_calendar_items(
+    service, calendar_id: str, window_start: datetime, window_end: datetime
+) -> list[dict[str, Any]]:
+    """Read every page of one calendar's events; raise instead of truncating."""
+    params: dict[str, Any] = {
+        "calendarId": calendar_id,
+        "timeMin": window_start.isoformat(),
+        "timeMax": window_end.isoformat(),
+        "singleEvents": True,
+        "orderBy": "startTime",
+        "timeZone": "Asia/Seoul",
+    }
+    items: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+    for _ in range(MAX_CALENDAR_PAGES):
+        response = service.events().list(**params).execute(num_retries=CALENDAR_API_RETRIES)
+        items.extend(response.get("items", []))
+        token = response.get("nextPageToken")
+        if not token:
+            return items
+        if token in seen_tokens:
+            raise RuntimeError("Calendar pagination repeated a page token")
+        seen_tokens.add(token)
+        params = {**params, "pageToken": token}
+    raise RuntimeError(f"Calendar pagination exceeded {MAX_CALENDAR_PAGES} pages")
 
 
 def _is_global_403(exc: HttpError) -> bool:
