@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 from contextlib import redirect_stderr
 import json
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -249,6 +250,21 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(skipped, [])
         self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), {})
 
+    def test_filter_pending_decisions_recovers_from_deeply_nested_json(self):
+        depth = max(100_000, sys.getrecursionlimit() * 2)
+        nested = b"[" * depth + b"0" + b"]" * depth
+        with self.assertRaises(RecursionError):
+            json.loads(nested)
+
+        self.sent_alerts_path.write_bytes(nested)
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+        self.assertEqual(pending, [self.decision])
+        self.assertEqual(skipped, [])
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), {})
+
     def test_filter_pending_decisions_removes_malformed_records(self):
         sent_record = {
             "status": "sent",
@@ -306,6 +322,26 @@ class DedupTests(unittest.TestCase):
 
         persisted = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
         self.assertEqual(persisted[short_id("event-1")]["status"], "sent")
+
+    def test_mark_successful_deliveries_recovers_from_deeply_nested_json(self):
+        depth = max(100_000, sys.getrecursionlimit() * 2)
+        nested = b"[" * depth + b"0" + b"]" * depth
+        with self.assertRaises(RecursionError):
+            json.loads(nested)
+
+        self.sent_alerts_path.write_bytes(nested)
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries([self.decision], self.settings, now=self.now)
+
+        persisted = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
+        self.assertEqual(persisted[short_id("event-1")]["status"], "sent")
+
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+        self.assertEqual(pending, [])
+        self.assertEqual(skipped, [self.decision])
 
     def test_mark_skipped_deliveries_persists_skipped_status(self):
         with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):

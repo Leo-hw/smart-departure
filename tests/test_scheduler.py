@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -651,6 +652,33 @@ class SchedulerTests(unittest.TestCase):
                 }
                 with self.subTest(ttl=ttl):
                     schedule_path.write_bytes(b"\xff\xfe{\"broken\":")
+
+                    with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                        "core.scheduler.build_daily_plans", return_value=[plan]
+                    ) as mock_build:
+                        plans = load_or_build_daily_schedule(settings, now=self.now)
+
+                    mock_build.assert_called_once_with(settings, now=self.now, prior_plans=[])
+                    self.assertEqual(plans, [plan])
+                    snapshot = json.loads(schedule_path.read_text(encoding="utf-8"))
+                    self.assertEqual(snapshot["version"], 3)
+
+    def test_load_or_build_daily_schedule_rebuilds_deeply_nested_snapshot(self):
+        depth = max(100_000, sys.getrecursionlimit() * 2)
+        nested = b"[" * depth + b"0" + b"]" * depth
+        with self.assertRaises(RecursionError):
+            json.loads(nested)
+
+        plan = self._make_plan()
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            for ttl in (10, 0):
+                settings = {
+                    **self.settings,
+                    "schedule": {**self.settings["schedule"], "snapshot_ttl_minutes": ttl},
+                }
+                with self.subTest(ttl=ttl):
+                    schedule_path.write_bytes(nested)
 
                     with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
                         "core.scheduler.build_daily_plans", return_value=[plan]
