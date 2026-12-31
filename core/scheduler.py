@@ -29,8 +29,6 @@ _TRANSIT_FIRST_LOOKUP_CAP_MINUTES = 120
 _DEPARTURE_RECHECK_LEAD_MINUTES = 10
 # 추측값(settings 키 아님): 보낸 출발 시각보다 이만큼 이상 앞당겨지면 정정 알림 후보.
 _DEPARTURE_UPDATE_THRESHOLD_MINUTES = 10
-# 추측값(settings 키 아님): 다음 날 06시 전에 시작하는 일정까지 조회해 전날 준비·출발 알림을 계산한다.
-_NEXT_DAY_LOOKAHEAD_HOURS = 6
 
 
 @dataclass(frozen=True)
@@ -442,9 +440,10 @@ def _get_prep_stages(plan: SchedulePlan) -> list[PrepStage]:
 
 
 def _get_today_events(current_time: datetime) -> list[CalendarEvent]:
+    # 다음 날 전체를 조회하고 최초 알림 날짜는 계획 생성 시 확인한다.
     end_of_day = datetime.combine(
-        current_time.date() + timedelta(days=1),
-        time(_NEXT_DAY_LOOKAHEAD_HOURS),
+        current_time.date() + timedelta(days=2),
+        time.min,
         tzinfo=KST,
     )
     remaining_seconds = max(0, int((end_of_day - current_time).total_seconds()))

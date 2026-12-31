@@ -1051,12 +1051,102 @@ class SchedulerTests(unittest.TestCase):
         self.assertIn(pending[0].dedup_key, [alert.dedup_key for alert in skipped])
         self.assertEqual(snapshot["date"], "2027-01-01")
 
-    def test_today_events_lookahead_extends_to_next_morning(self):
+    @contextlib.contextmanager
+    def _mock_driving_calendar(self, current_time, events, minutes):
+        def upcoming(lookahead_hours):
+            end = current_time + timedelta(hours=lookahead_hours)
+            return [event for event in events if current_time <= event.start_time < end]
+
+        def decisions(selected, now):
+            return [self._decision(event, minutes, transport="driving") for event in selected]
+
+        with patch("core.scheduler.get_upcoming_events", side_effect=upcoming), patch(
+            "core.scheduler.build_departure_decisions", side_effect=decisions
+        ):
+            yield
+
+    def _morning_travel_event(self):
+        return CalendarEvent(
+            "test", "place", datetime(2027, 1, 1, 6, 30, tzinfo=KST), "travel-1",
+            occasion_override="travel",
+        )
+
+    def test_next_day_morning_travel_prep_due_today(self):
+        now = datetime(2026, 12, 31, 23, 50, tzinfo=KST)
+        query_time = now.replace(minute=0)
+        with self._mock_driving_calendar(query_time, [self._morning_travel_event()], 210):
+            plans = build_daily_plans(self.settings, now=query_time)
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0].departure_time, datetime(2027, 1, 1, 2, 50, tzinfo=KST))
+        alerts = get_alert_candidates(plans, self.settings, now=now)
+        self.assertEqual(
+            [(a.alert_type, a.alert_time, a.classification) for a in alerts],
+            [("prep", now, "on_time")],
+        )
+
+    def test_next_day_after_six_departure_due_today(self):
+        now = datetime(2026, 12, 31, 23, 50, tzinfo=KST)
+        query_time = now.replace(minute=0)
+        event = CalendarEvent(
+            "test", "place", datetime(2027, 1, 1, 6, 10, tzinfo=KST), "drive-1",
+        )
+        with self._mock_driving_calendar(query_time, [event], 370):
+            plans = build_daily_plans(self.settings, now=query_time)
+        alerts = get_alert_candidates(plans, self.settings, now=now)
+        self.assertEqual(
+            [(a.alert_time, a.classification) for a in alerts if a.alert_type == "departure"],
+            [(now, "on_time")],
+        )
+
+    def test_extended_lookahead_excludes_unrelated_future_events(self):
+        now = datetime(2026, 12, 31, 23, 5, tzinfo=KST)
+        events = [
+            CalendarEvent("test", "place", start, event_id)
+            for start, event_id in (
+                (now.replace(minute=55), "today"),
+                (datetime(2027, 1, 1, 6, tzinfo=KST), "boundary"),
+                (datetime(2027, 1, 1, 12, tzinfo=KST), "noon"),
+                (datetime(2027, 1, 2, 0, 2, tzinfo=KST), "rounded"),
+            )
+        ]
+        with self._mock_driving_calendar(now, events, 30):
+            plans = build_daily_plans(self.settings, now=now)
+        self.assertEqual([plan.event_id for plan in plans], ["today"])
+
+    def test_previous_night_travel_prep_not_resent_after_midnight(self):
+        sent = datetime(2026, 12, 31, 23, 50, tzinfo=KST)
+        rebuild_time = datetime(2027, 1, 1, 0, 5, tzinfo=KST)
+        events = [self._morning_travel_event()]
+        with tempfile.TemporaryDirectory() as tempdir:
+            snapshot = Path(tempdir) / "schedule_today.json"
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", snapshot), patch(
+                "core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"
+            ):
+                with self._mock_driving_calendar(sent, events, 210):
+                    first = load_or_build_daily_schedule(self.settings, now=sent)
+                alerts = get_alert_candidates(first, self.settings, now=sent)
+                pending, _ = filter_pending_decisions(alerts, self.settings, now=sent)
+                self.assertEqual([a.alert_type for a in pending], ["prep"])
+                mark_successful_deliveries(pending, self.settings, now=sent)
+                with self._mock_driving_calendar(rebuild_time, events, 210):
+                    rebuilt = load_or_build_daily_schedule(self.settings, now=rebuild_time)
+                again = get_alert_candidates(rebuilt, self.settings, now=rebuild_time)
+                later, skipped = filter_pending_decisions(again, self.settings, now=rebuild_time)
+            self.assertEqual(json.loads(snapshot.read_text(encoding="utf-8"))["date"], "2027-01-01")
+        self.assertEqual(later, [])
+        self.assertIn(pending[0].dedup_key, [a.dedup_key for a in skipped])
+        self.assertIn(
+            datetime(2027, 1, 1, 2, 20, tzinfo=KST),
+            [stage.alert_time for stage in rebuilt[0].stages],
+        )
+
+    def test_today_events_lookahead_covers_full_next_day(self):
         from core.scheduler import _get_today_events
 
         for now, hours in (
-            (datetime(2026, 12, 31, 23, 0, tzinfo=KST), 7),
-            (datetime(2026, 12, 31, 9, 0, tzinfo=KST), 21),
+            (datetime(2026, 12, 31, 23, 0, tzinfo=KST), 25),
+            (datetime(2026, 12, 31, 9, 0, tzinfo=KST), 39),
+            (datetime(2026, 12, 31, 23, 5, tzinfo=KST), 25),
         ):
             with self.subTest(now=now), patch(
                 "core.scheduler.get_upcoming_events", return_value=[]
