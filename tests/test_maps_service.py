@@ -391,8 +391,8 @@ class MapsServiceTests(unittest.TestCase):
                 )
                 self.assertEqual(result.provider, "kakao")
 
-    def test_google_nonfinite_api_duration_falls_back(self):
-        for duration in ("NaNs", "Infinitys", "-Infinitys"):
+    def test_google_invalid_api_duration_falls_back(self):
+        for duration in ("NaNs", "Infinitys", "-Infinitys", "1e20s", f"{10**10 * 60}s", f"{52_560_001 * 60}s"):
             for has_cache in (True, False):
                 with self.subTest(duration=duration, has_cache=has_cache):
                     response = self._routes_response({"routes": [{"duration": duration}]})
@@ -401,8 +401,9 @@ class MapsServiceTests(unittest.TestCase):
                         42 if has_cache else None,
                     )
 
-    def test_kakao_nonfinite_or_boolean_api_duration_falls_back(self):
-        for duration in (float("nan"), float("inf"), float("-inf"), True, False):
+    def test_kakao_invalid_api_duration_falls_back(self):
+        for duration in (float("nan"), float("inf"), float("-inf"), True, False,
+                         1e20, 10**100, 10**400, 10**10 * 60, 52_560_001 * 60):
             for has_cache in (True, False):
                 with self.subTest(duration=duration, has_cache=has_cache):
                     responses = [
@@ -412,8 +413,33 @@ class MapsServiceTests(unittest.TestCase):
                     ]
                     self._assert_invalid_api_duration_falls_back(
                         "driving", "kakao", "KAKAO_REST_API_KEY", responses,
-                        24 if has_cache else None,
+                        42 if has_cache else None,
                     )
+
+    def test_api_duration_limit_after_flooring(self):
+        limit = 52_560_000
+        address = {"documents": [{"x": "1", "y": "2"}]}
+        for mode in ("transit", "driving"):
+            for seconds in (0, limit * 60, limit * 60 + 59):
+                payloads = [{"routes": [{"duration": f"{seconds}s"}]}]
+                if mode == "driving":
+                    payloads = [address, address, {"routes": [{"summary": {"duration": seconds}}]}]
+                with self.subTest(mode=mode, seconds=seconds), self._patch_context(), patch.dict(
+                    "os.environ", GOOGLE_MAPS_API_KEY="test-key", KAKAO_REST_API_KEY="test-key"
+                ), patch("urllib.request.urlopen", side_effect=[self._routes_response(p) for p in payloads]):
+                    result = maps_service.get_travel_time("A", "B", mode)
+                    self.assertEqual((result.source, result.duration_minutes, result.is_estimated),
+                                     ("api", seconds // 60, False))
+
+    def test_cached_duration_limit_after_api_failure(self):
+        for minutes in (52_560_000, 52_560_001, 10**10, 10**20):
+            with self.subTest(minutes=minutes), self._patch_context(), patch.dict(
+                "os.environ", GOOGLE_MAPS_API_KEY="test-key"
+            ), patch("urllib.request.urlopen", side_effect=TimeoutError):
+                maps_service._write_cache("A", "B", "transit", minutes)
+                result = maps_service.get_travel_time("A", "B", "transit")
+                expected = ("cache", minutes, False) if minutes == 52_560_000 else ("estimate", 30, True)
+                self.assertEqual((result.source, result.duration_minutes, result.is_estimated), expected)
 
     def _assert_invalid_api_duration_falls_back(self, mode, provider, api_key, responses, cached_minutes):
         origin, destination = "Test Origin", "Test Destination"

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from core.calendar_service import CalendarEvent
 from core.maps_service import TravelResult
-from core import departure_engine, maps_service
+from core import departure_engine, maps_service, scheduler
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -96,6 +96,49 @@ class DepartureEngineTests(unittest.TestCase):
             (events[3], now + timedelta(minutes=20), False, 30, "estimate", True),
             (events[0], now + timedelta(minutes=30), False, 30, "estimate", True),
         ])
+
+    def test_oversized_api_duration_keeps_later_departure_candidate(self):
+        for mode in ("transit", "driving"):
+            with self.subTest(mode=mode):
+                self._check_later_candidate(mode)
+
+    def test_oversized_cached_duration_keeps_later_departure_candidate(self):
+        for minutes in (10**10, 10**20):
+            with self.subTest(minutes=minutes):
+                self._check_later_candidate("transit", minutes)
+
+    def _check_later_candidate(self, mode, cached_minutes=None):
+        first = replace(self.regression_event, transport_override=mode)
+        later = self._events()[0]
+        now = later.start_time - timedelta(minutes=30)
+
+        def response(body):
+            reply = MagicMock()
+            reply.__enter__.return_value.read.return_value = body
+            return reply
+
+        with self._fake_maps() as (_, http), patch.dict("os.environ", KAKAO_REST_API_KEY="test-key"):
+            if cached_minutes is not None:
+                maps_service._write_cache("Test origin", first.location, mode, cached_minutes)
+                replies = [TimeoutError()]
+            elif mode == "driving":
+                address = b'{"documents":[{"x":"1","y":"2"}]}'
+                replies = [response(address), response(address),
+                           response(b'{"routes":[{"summary":{"duration":1e20}}]}')]
+            else:
+                replies = [response(b'{"routes":[{"duration":"1e20s"}]}')]
+            replies.append(response(b'{"routes":[{"duration":"1200s"}]}'))
+            http.side_effect = replies
+            plans = scheduler.build_daily_plans(self.regression_settings, now, [first, later])
+            candidates = scheduler.get_alert_candidates(plans, self.regression_settings, now)
+
+        self.assertEqual([(p.event_id, p.travel_source, p.travel_minutes, p.is_estimated)
+                          for p in plans], [
+            (first.event_id, "estimate", 30, True),
+            (later.event_id, "api", 20, False),
+        ])
+        self.assertEqual([a.alert_time for a in candidates
+                          if a.plan.event_id == later.event_id and a.alert_type == "departure"], [now])
 
     def test_incomplete_read_keeps_processing_remaining_events(self):
         events = self._events()

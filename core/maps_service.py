@@ -42,6 +42,8 @@ _KAKAO_DIRECTIONS_ENDPOINT = "https://apis-navi.kakaomobility.com/v1/directions"
 _CACHE_PATH = Path(".runtime") / "travel_cache.json"
 _CACHE_TTL = timedelta(hours=6)
 _DEFAULT_TRAVEL_TIME_MINUTES = 30
+# 날짜 연산 보호용 상한으로, 대중교통 보정 기준과 별개다.
+_MAX_TRAVEL_TIME_MINUTES = 36_500 * 24 * 60
 _KST = ZoneInfo("Asia/Seoul")
 
 
@@ -90,6 +92,10 @@ def _save_cache(cache: Dict[str, Dict[str, Any]]) -> None:
     tmp_path.replace(_CACHE_PATH)
 
 
+def _within_travel_time_limit(minutes: int) -> bool:
+    return minutes <= _MAX_TRAVEL_TIME_MINUTES
+
+
 def _read_fresh_cache(origin: str, destination: str, transport_mode: str) -> Optional[int]:
     cache = _load_cache()
     entry = cache.get(_cache_key(origin, destination, transport_mode))
@@ -99,6 +105,8 @@ def _read_fresh_cache(origin: str, destination: str, transport_mode: str) -> Opt
     duration = entry.get("duration_minutes")
     cached_at = entry.get("cached_at")
     if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
+        return None
+    if not _within_travel_time_limit(duration):
         return None
     if not isinstance(cached_at, str):
         return None
@@ -254,8 +262,11 @@ class _GoogleMapsProvider(_BaseProvider):
             return None
         if not math.isfinite(seconds) or seconds < 0:
             return None
+        minutes = int(seconds // 60)
+        if not _within_travel_time_limit(minutes):
+            return None
         guide = _parse_google_transit_guide(route) if transport_mode == "transit" else None
-        return int(seconds // 60), guide
+        return minutes, guide
 
 
 def _parse_google_transit_guide(route: dict[str, Any]) -> RouteGuide | None:
@@ -397,7 +408,8 @@ class _KakaoMapsProvider(_BaseProvider):
                 return None
             if duration_seconds < 0:
                 return None
-            return int(duration_seconds // 60)
+            minutes = int(duration_seconds // 60)
+            return minutes if _within_travel_time_limit(minutes) else None
         except (KeyError, IndexError, TypeError):
             return None
 
