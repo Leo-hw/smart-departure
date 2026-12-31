@@ -552,6 +552,89 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(skipped, [])
 
 
+    def _calendar_plans(self, uids, stagger=False, missing_uid=()):
+        from tests.test_calendar_service import _FakeService
+        from core.calendar_service import _get_events_between
+        from core.scheduler import build_daily_plans
+        from shared.config.runtime_config import load_settings
+        service = _FakeService({uid: {"items": [{
+            "id": "fake-id", "location": "fake", "summary": uid[-1],
+            **({} if uid in missing_uid else {"iCalUID": uid}),
+            "start": {"dateTime": (self.decision.event.start_time + timedelta(hours=i if stagger else 0)).isoformat()},
+        }]} for i, uid in enumerate(uids)})
+        with patch.dict("os.environ", {"GOOGLE_CALENDAR_IDS": ",".join(uids)}), patch(
+            "core.calendar_service._build_calendar_service", return_value=service
+        ):
+            events = _get_events_between(self.now, self.now + timedelta(hours=2))
+        decisions = [replace(self.decision, event=e) for e in events]
+        with patch("core.scheduler.build_departure_decisions", return_value=decisions):
+            return build_daily_plans(load_settings(), self.now, events)
+
+    def test_colliding_calendar_ids_generate_both_alert_types(self):
+        from core.scheduler import get_alert_candidates
+        plans = self._calendar_plans(["fake-a", "fake-b"], stagger=True)
+        self.assertEqual(len(plans), 2)
+        for plan in plans:
+            candidates = get_alert_candidates(plans, self.settings, now=plan.departure_time)
+            self.assertEqual({a.alert_type for a in candidates if a.plan == plan},
+                             {"prep", "departure"})
+
+    def test_colliding_calendar_ids_do_not_suppress_other_alerts(self):
+        from core.scheduler import _serialize_plan, _deserialize_plans
+        def alerts(p):
+            return [ScheduledAlert("prep", self.now, p, stage_id="fake-stage"),
+                    ScheduledAlert("departure", self.now, p)]
+        a, b = self._calendar_plans(["fake-a", "fake-b"])
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries(alerts(a)[:1], self.settings, now=self.now)
+            mark_skipped_deliveries(alerts(a)[1:], self.settings, now=self.now)
+            for plans in (self._calendar_plans(["fake-b", "fake-a"]),
+                          _deserialize_plans([_serialize_plan(b), _serialize_plan(a)])):
+                by_name = {p.summary: p for p in plans}
+                pending, skipped = filter_pending_decisions(
+                    alerts(by_name["a"]) + alerts(by_name["b"]), self.settings, now=self.now)
+                self.assertEqual(pending, alerts(by_name["b"]))
+                self.assertEqual(skipped, alerts(by_name["a"]))
+            single, = self._calendar_plans(["fake-a"])
+            self.assertEqual(get_record_statuses(alerts(single), self.now), ["sent", "skipped"])
+            self.assertNotIn("fake-a", self.sent_alerts_path.read_text())
+
+    def test_new_uidless_records_stay_with_original_when_only_uid_event_returns(self):
+        a, _ = self._calendar_plans(["fake-a", "fake-b"], missing_uid={"fake-a"})
+        b, = self._calendar_plans(["fake-b"])
+        departure = ScheduledAlert("departure", self.now, a)
+        prep = ScheduledAlert("prep", self.now, a, stage_id="fake-stage")
+        other = [replace(alert, plan=b) for alert in (departure, prep)]
+        self.assertEqual(other[0].legacy_dedup_key, departure.dedup_key)
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries([departure], self.settings, now=self.now)
+            mark_skipped_deliveries([prep], self.settings, now=self.now)
+            original = json.loads(self.sent_alerts_path.read_text())
+            self.assertEqual(filter_pending_decisions(other, self.settings, now=self.now),
+                             (other, []))
+            self.assertEqual(json.loads(self.sent_alerts_path.read_text()), original)
+            self.assertEqual(get_record_statuses([departure, prep], self.now), ["sent", "skipped"])
+            self.assertIsNone(get_sent_departure_time(other[0], self.now))
+
+    def test_existing_non_colliding_alert_key_remains_compatible(self):
+        plan, = self._calendar_plans(["fake-a"])
+        alert = ScheduledAlert("departure", self.now, plan)
+        old_key = f"fake-id:{plan.event_start.isoformat()}:departure"
+        self.sent_alerts_path.write_text(json.dumps({short_id(old_key): {
+            "status": "sent", "sent_at": self.now.isoformat(),
+            "event_start": plan.event_start.isoformat(),
+        }}))
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            a, b = self._calendar_plans(["fake-a", "fake-b"])
+            self.assertEqual(get_record_statuses(
+                [replace(alert, plan=a), replace(alert, plan=b)], self.now
+            ), [None, None])
+            self.assertEqual(filter_pending_decisions([alert], self.settings, now=self.now),
+                             ([], [alert]))
+            self.assertEqual(get_record_statuses(
+                [replace(alert, plan=a), replace(alert, plan=b)], self.now
+            ), ["sent", None])
+
     def _plan(self):
         return SchedulePlan(
             event_id="event-1", summary="스터디 모임", location="강남구 역삼동 OO카페",
@@ -570,6 +653,7 @@ class DedupTests(unittest.TestCase):
         plan = self._plan()
         records = self._records_after([ScheduledAlert("departure", plan.departure_time, plan)])
         (record,) = records.values()
+        self.assertEqual(record.pop("identity_version"), 1)
         self.assertEqual(set(record), {"status", "sent_at", "event_start", "departure_time"})
         self.assertEqual(record["departure_time"], plan.departure_time.isoformat())
         raw = self.sent_alerts_path.read_text(encoding="utf-8")
@@ -582,6 +666,8 @@ class DedupTests(unittest.TestCase):
         update = ScheduledAlert("departure_update", plan.departure_time, plan)
         records = self._records_after([prep, update, self.decision])
         self.assertEqual(len(records), 3)
+        for alert in (prep, update):
+            self.assertEqual(records[short_id(alert.dedup_key)].pop("identity_version"), 1)
         prep_record = records.pop(short_id(prep.dedup_key))
         self.assertIs(prep_record.pop("outfit_attached"), False)
         for record in [prep_record, *records.values()]:

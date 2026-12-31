@@ -487,6 +487,49 @@ class CalendarServiceTests(unittest.TestCase):
         self.assertEqual([e.event_id for e in candidates], ["fake-trip"])
         self._assert_paged_calls(service, "2026-04-17T00:00:00+09:00")
 
+    def test_same_id_different_uid_and_start_across_calendars(self):
+        service = _FakeService({
+            "a": {"items": [dict(self._paged_target(hour=2), iCalUID="fake-a")]},
+            "b": {"items": [dict(self._paged_target(), iCalUID="fake-b")]},
+        })
+        with self._calendar_context("a,b", service):
+            events = calendar_service.get_upcoming_events()
+        self.assertEqual([e.start_time.hour for e in events], [10, 11])
+
+    def test_calendar_copy_and_distinct_instance_identity(self):
+        first = dict(self._paged_target(), iCalUID="fake-a")
+        for uid, raw, hour, count in [
+            ("fake-b", first["id"], 1, 2), ("fake-a", "copy", 1, 1),
+            ("fake-a", first["id"], 2, 2),
+        ]:
+            with self.subTest(uid=uid, raw=raw, hour=hour):
+                other = dict(self._paged_target(raw, hour), iCalUID=uid, summary="copy")
+                if hour == 1:
+                    other["start"] = {"dateTime": "2026-04-15T10:00:00+09:00"}
+                service = _PagedFakeService({
+                    ("a", None): {"items": [first], "nextPageToken": "next"},
+                    ("a", "next"): {"items": [other]},
+                    ("b", None): {"items": [other]},
+                })
+                with self._calendar_context("a,b", service):
+                    events = calendar_service.get_upcoming_events()
+                self.assertEqual(len(events), count)
+                self.assertEqual(events[0].summary, first["summary"])
+                if count == 1:
+                    with self._calendar_context("b", service):
+                        copy = calendar_service.get_upcoming_events()[0]
+                    self.assertEqual(copy.event_id, events[0].event_id)
+                    self.assertNotIn(uid, copy.event_id)
+
+    def test_missing_icaluid_falls_back_to_id_and_start(self):
+        service = _FakeService({"a": {"items": [
+            self._paged_target(), dict(self._paged_target(), iCalUID=" "),
+            self._paged_target(hour=2),
+        ]}})
+        with self._calendar_context("a", service):
+            events = calendar_service.get_upcoming_events()
+        self.assertEqual([e.start_time.hour for e in events], [10, 11])
+
     def test_paginated_duplicate_event_ids_are_returned_once(self):
         dup = self._paged_target("fake-dup")
         service = _PagedFakeService({

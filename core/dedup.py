@@ -79,11 +79,25 @@ def mark_skipped_deliveries(
     _save_sent_alerts(sent_alerts)
 
 
+def _record_for(item: object, records: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    key = _get_dedup_key(item)
+    if key not in records:
+        legacy = getattr(item, "legacy_dedup_key", None)
+        if legacy:
+            old_key = short_id(legacy)
+            # New UID-less alerts also use the raw ID. Only unversioned records
+            # predate instance identity and qualify for compatibility migration.
+            if old_key in records and "identity_version" not in records[old_key]:
+                records[key] = records.pop(old_key)
+                records[key]["identity_version"] = 1
+    return records.get(key, {})
+
+
 def _is_duplicate(
     decision: object,
     sent_alerts: dict[str, dict[str, Any]],
 ) -> bool:
-    record = sent_alerts.get(_get_dedup_key(decision))
+    record = _record_for(decision, sent_alerts)
     return isinstance(record, dict) and record.get("status") in {"sent", "skipped"}
 
 
@@ -177,7 +191,7 @@ def get_delivery_records(
     active = _prune_expired_records(_load_sent_alerts(), current_time)
     results = []
     for item in items:
-        record = active.get(_get_dedup_key(item), {})
+        record = _record_for(item, active)
         attached = record.get("outfit_attached")
         results.append((record.get("status"), attached if isinstance(attached, bool) else None))
     return results
@@ -190,7 +204,7 @@ def get_sent_departure_time(
     """Return the departure time recorded when the item's alert was sent, if any."""
     current_time = _ensure_kst(now or _current_time_kst())
     active = _prune_expired_records(_load_sent_alerts(), current_time)
-    record = active.get(_get_dedup_key(item))
+    record = _record_for(item, active)
     if not isinstance(record, dict) or record.get("status") != "sent":
         return None
     value = record.get("departure_time")
@@ -210,6 +224,8 @@ def _build_record(
         "sent_at": recorded_at.isoformat(),
         "event_start": _get_event_start(item).isoformat(),
     }
+    if getattr(item, "plan", None) is not None:
+        record["identity_version"] = 1
     if status == "sent" and getattr(item, "alert_type", None) == "prep":
         record["outfit_attached"] = outfit_attached
     if getattr(item, "alert_type", None) == "departure":

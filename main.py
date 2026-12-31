@@ -16,7 +16,7 @@ from core.daily_brief import (
     day_request,
     due_trip_briefs,
     first_outing,
-    first_outing_outfit_due,
+    first_outing_outfit_instances,
     is_trip,
     morning_brief_wanted,
     morning_failure_text,
@@ -184,7 +184,7 @@ def _send_and_record(
 def _outfit_history(
     previous: list[ScheduledAlert], departures: list[ScheduledAlert],
     now: datetime, settings: dict[str, Any],
-) -> tuple[list[ScheduledAlert], set[str], list[ScheduledAlert], list[ScheduledAlert]]:
+) -> tuple[list[ScheduledAlert], set[tuple[str, datetime]], list[ScheduledAlert], list[ScheduledAlert]]:
     prior = {a.dedup_key: a for a in previous if a.alert_type == "prep"}
     restored_keys = set()
     for departure in departures:
@@ -199,13 +199,13 @@ def _outfit_history(
     records = list(zip(prior.values(), history[len(departures):]))
     # Legacy sent records lack an attachment flag. Preserve their duplicate protection.
     outfit_received = {
-        a.event_id for a, (status, attached) in records
+        a.plan.instance_key for a, (status, attached) in records
         if status == "sent" and attached is not False
     }
     carried = []
     followup_only = []
     for alert, (status, attached) in records:
-        if alert.event_id in outfit_received:
+        if alert.plan.instance_key in outfit_received:
             continue
         if status == "skipped":
             carried.append(alert)
@@ -279,10 +279,10 @@ def main() -> int:
                 sent_departures, outfit_received, carried, followup_only = _outfit_history(
                     dedup_skipped_alerts, active_departures, now, settings
                 )
-                skipped = [a for a in sealed_alerts if a.event_id not in outfit_received]
+                skipped = [a for a in sealed_alerts if a.plan.instance_key not in outfit_received]
                 sealed_keys = {a.dedup_key for a in sealed_alerts}
                 skipped.extend(a for a in carried if a.dedup_key not in sealed_keys)
-                eligible = first_outing_outfit_due(
+                eligible = first_outing_outfit_instances(
                     sent_departures, [*skipped, *followup_only], outfit_received, now
                 )
                 if prep_pending or eligible:
@@ -323,7 +323,7 @@ def main() -> int:
                     if followup and not morning_planned:
                         try:
                             outing = first_outing(sorted(day_events, key=lambda e: e.start_time))
-                            if outing and outing.event_id in eligible and now < outing.start_time:
+                            if outing and outing.instance_key in eligible and now < outing.start_time:
                                 text, summary, reason = call_day_brief(
                                     day_request(now.date(), day_events, plans, settings, include_commute=True)
                                 )
@@ -386,7 +386,7 @@ def main() -> int:
                             if outing:
                                 full_prep_keys = {
                                     a.dedup_key for a in remaining_alerts
-                                    if brief_target(a, outing.event_id)
+                                    if a.plan.instance_key == outing.instance_key and brief_target(a, outing.event_id)
                                 }
                         try:
                             extras, reasons = prepare_alert_extras(

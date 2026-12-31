@@ -502,6 +502,33 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual([item.alert_time for item in selected], [alerts[1].alert_time])
         self.assertEqual([item.alert_time for item in sealed], [alerts[0].alert_time])
 
+    def test_colliding_calendar_ids_select_prep_independently(self):
+        a = self._make_plan()
+        b = replace(a, event_start=a.event_start + timedelta(hours=1),
+                    departure_time=a.departure_time + timedelta(hours=1))
+        alerts = [ScheduledAlert("prep", self.now + timedelta(minutes=i), p, stage_id=str(i))
+                  for p in (a, b) for i in (0, 1)]
+        for now, expected in [(self.now + timedelta(minutes=2), [1, 3]), (a.departure_time, [3])]:
+            selected, sealed = select_latest_prep_alerts(alerts, now=now)
+            self.assertCountEqual(selected, [alerts[i] for i in expected])
+            self.assertCountEqual(sealed, [a for i, a in enumerate(alerts) if i not in expected])
+
+    def test_colliding_calendar_ids_keep_prior_plans_independent(self):
+        from core.scheduler import _serialize_plan, _deserialize_plans
+        a = self._transit_event()
+        b = replace(a, start_time=a.start_time + timedelta(hours=1))
+        prior = self._lookup(b, 43) + self._lookup(a, 26)
+        decisions = [self._decision(e, 24) for e in (a, b)]
+        with patch("core.scheduler.build_departure_decisions", return_value=decisions):
+            plans = build_daily_plans(self.settings, self.now, [a, b], prior)
+        self.assertEqual({p.event_start: p.travel_minutes for p in plans},
+                         {a.start_time: 26, b.start_time: 43})
+        restored = _deserialize_plans([_serialize_plan(p) for p in plans])
+        def keys(items):
+            return [ScheduledAlert("departure", p.departure_time, p).dedup_key for p in items]
+        self.assertEqual(keys(plans), keys(restored))
+        self.assertEqual(len(set(keys(restored))), 2)
+
     def _make_plan(self):
         return SchedulePlan(
             event_id="event-1",

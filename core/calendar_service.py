@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -48,6 +49,11 @@ class CalendarEvent:
     transport_override: str | None = None
     occasion_override: str | None = None
     end_time: datetime | None = None
+    legacy_event_id: str | None = None
+
+    @property
+    def instance_key(self) -> tuple[str, datetime]:
+        return self.event_id, self.start_time
 
 
 @dataclass(frozen=True)
@@ -167,7 +173,7 @@ def _get_events_between(
     calendar_ids = _parse_calendar_ids(os.environ.get("GOOGLE_CALENDAR_IDS"))
     service = _build_calendar_service()
 
-    seen_event_ids: set[str] = set()
+    seen_instances: set[tuple[str, datetime]] = set()
     events: list[CalendarEvent] = []
     accessible_calendars = 0
 
@@ -192,9 +198,9 @@ def _get_events_between(
                 continue
             if event.start_time < window_start or event.start_time >= window_end:
                 continue
-            if event.event_id in seen_event_ids:
+            if event.instance_key in seen_instances:
                 continue
-            seen_event_ids.add(event.event_id)
+            seen_instances.add(event.instance_key)
             events.append(event)
 
     if accessible_calendars == 0:
@@ -328,6 +334,12 @@ def _normalize_event(item: dict[str, Any], include_unlocated: bool = False) -> C
     if not event_id:
         return None
 
+    uid = str(item.get("iCalUID") or "").strip()
+    legacy_event_id = None
+    if uid:
+        legacy_event_id = event_id
+        event_id = "uid:" + hashlib.sha256(uid.encode()).hexdigest()
+
     transport_override = _parse_transport_override(item.get("description"))
     occasion_override = _parse_occasion_override(item.get("description"))
     return CalendarEvent(
@@ -335,6 +347,7 @@ def _normalize_event(item: dict[str, Any], include_unlocated: bool = False) -> C
         location=location,
         start_time=start_time,
         event_id=event_id,
+        legacy_event_id=legacy_event_id,
         transport_override=transport_override,
         occasion_override=occasion_override,
         end_time=end_time,

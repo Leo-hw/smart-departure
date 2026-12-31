@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -61,6 +62,11 @@ class SchedulePlan:
     route_guide: RouteGuide | None = None
     current_travel_minutes: int | None = None
     event_end: datetime | None = None
+    legacy_event_id: str | None = None
+
+    @property
+    def instance_key(self) -> tuple[str, datetime]:
+        return self.event_id, self.event_start
 
 
 @dataclass(frozen=True)
@@ -77,7 +83,14 @@ class ScheduledAlert:
 
     @property
     def dedup_key(self) -> str:
-        key = f"{self.plan.event_id}:{self.plan.event_start.isoformat()}:{self.alert_type}"
+        return self._key_for(self.plan.event_id)
+
+    @property
+    def legacy_dedup_key(self) -> str | None:
+        return self._key_for(self.plan.legacy_event_id) if self.plan.legacy_event_id else None
+
+    def _key_for(self, event_id: str) -> str:
+        key = f"{event_id}:{self.plan.event_start.isoformat()}:{self.alert_type}"
         return f"{key}:{self.stage_id}" if self.stage_id is not None else key
 
     @property
@@ -130,12 +143,14 @@ def build_daily_plans(
     """Create today's plans, including next-day events whose first alert falls today."""
     current_time = _ensure_kst(now or _current_time_kst())
     source_events = list(events) if events is not None else _get_today_events(current_time)
-    prior_by_id = {plan.event_id: plan for plan in prior_plans}
+    prior_by_instance = {plan.instance_key: plan for plan in prior_plans}
+    # An old record has no UID. Never share it between colliding instances.
+    raw_counts = Counter((e.legacy_event_id or e.event_id, e.start_time) for e in source_events)
     decisions = build_departure_decisions(source_events, now=current_time)
     plans: list[SchedulePlan] = []
     for decision in decisions:
         travel_minutes, trusted_minutes, is_estimated = _stable_transit_minutes(
-            decision, prior_by_id.get(decision.event.event_id)
+            decision, prior_by_instance.get(decision.event.instance_key)
         )
         departure_time = decision.event.start_time - timedelta(
             minutes=travel_minutes + decision.buffer_minutes
@@ -153,6 +168,11 @@ def build_daily_plans(
         plans.append(
             SchedulePlan(
                 event_id=decision.event.event_id,
+                legacy_event_id=(
+                    decision.event.legacy_event_id
+                    if raw_counts[decision.event.legacy_event_id, decision.event.start_time] == 1
+                    else None
+                ),
                 summary=decision.event.summary,
                 location=decision.event.location,
                 event_start=decision.event.start_time,
@@ -379,10 +399,10 @@ def select_latest_prep_alerts(
     selected: list[ScheduledAlert] = [alert for alert in alerts_list if alert.alert_type != "prep"]
     sealed: list[ScheduledAlert] = []
 
-    prep_by_event: dict[str, list[ScheduledAlert]] = {}
+    prep_by_event: dict[tuple[str, datetime], list[ScheduledAlert]] = {}
     for alert in alerts_list:
         if alert.alert_type == "prep":
-            prep_by_event.setdefault(alert.event_id, []).append(alert)
+            prep_by_event.setdefault(alert.plan.instance_key, []).append(alert)
 
     for event_alerts in prep_by_event.values():
         eligible = []
@@ -599,6 +619,7 @@ def _deserialize_plans(raw_plans: Any) -> list[SchedulePlan]:
         plans.append(
             SchedulePlan(
                 event_id=raw_plan["event_id"],
+                legacy_event_id=raw_plan.get("legacy_event_id"),
                 summary=raw_plan["summary"],
                 location=raw_plan["location"],
                 event_start=_parse_datetime(raw_plan["event_start"]),

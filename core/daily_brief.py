@@ -80,13 +80,13 @@ def day_request(
     include_commute: bool = False,
 ) -> dict[str, Any]:
     ordered = sorted(events, key=lambda event: event.start_time)
-    by_id = {plan.event_id: plan for plan in plans}
+    by_instance = {plan.instance_key: plan for plan in plans}
     day_start = datetime.combine(day, time.min, tzinfo=KST)
     if ordered:
         first = ordered[0]
         last = max(ordered, key=lambda event: event.end_time or event.start_time + timedelta(hours=1))
-        first_plan = by_id.get(first.event_id)
-        last_plan = by_id.get(last.event_id)
+        first_plan = by_instance.get(first.instance_key)
+        last_plan = by_instance.get(last.instance_key)
         window_start = first_plan.departure_time if first_plan else first.start_time
         window_end = (last.end_time or last.start_time + timedelta(hours=1)) + timedelta(
             minutes=last_plan.travel_minutes if last_plan else 0
@@ -115,8 +115,8 @@ def day_request(
                 "end": (event.end_time or event.start_time + timedelta(hours=1)).isoformat(),
                 "title": event.summary,
                 "location": event.location,
-                "occasion": _outfit_occasion(by_id[event.event_id].occasion, settings)
-                if event.event_id in by_id else "casual",
+                "occasion": _outfit_occasion(by_instance[event.instance_key].occasion, settings)
+                if event.instance_key in by_instance else "casual",
             }
             for event in ordered
         ],
@@ -249,12 +249,21 @@ def first_outing_outfit_due(
     departures: Iterable[ScheduledAlert], missing_outfit_stages: Iterable[ScheduledAlert],
     outfit_received: set[str], now: datetime,
 ) -> set[str]:
+    return {key[0] for key in first_outing_outfit_instances(
+        departures, missing_outfit_stages, set(), now
+    ) if key[0] not in outfit_received}
+
+
+def first_outing_outfit_instances(
+    departures: Iterable[ScheduledAlert], missing_outfit_stages: Iterable[ScheduledAlert],
+    outfit_received: set[tuple[str, datetime]], now: datetime,
+) -> set[tuple[str, datetime]]:
     """Narrow candidates before the calendar lookup confirms the first outing."""
-    target_events = {a.event_id for a in missing_outfit_stages if brief_target(a, a.event_id)}
+    target_events = {a.plan.instance_key for a in missing_outfit_stages if brief_target(a, a.event_id)}
     return {
-        a.event_id for a in departures
+        a.plan.instance_key for a in departures
         if a.alert_type == "departure" and a.plan.departure_time <= now < a.plan.event_start
-        and a.event_id in target_events and a.event_id not in outfit_received
+        and a.plan.instance_key in target_events and a.plan.instance_key not in outfit_received
     }
 
 
@@ -286,31 +295,34 @@ def prepare_alert_extras(
             end_time=alert.plan.event_end,
         )
 
-    by_id = {event.event_id: event for event in events}
+    by_instance = {event.instance_key: event for event in events}
     tomorrow = day + timedelta(days=1)
     for alert in pending:
-        if alert.event_id not in by_id and _plan_start_date(alert.plan) == tomorrow:
-            by_id[alert.event_id] = event_from_alert(alert)
-    ordered_events = sorted(by_id.values(), key=lambda event: event.start_time)
+        if alert.plan.instance_key not in by_instance and _plan_start_date(alert.plan) == tomorrow:
+            by_instance[alert.plan.instance_key] = event_from_alert(alert)
+    ordered_events = sorted(by_instance.values(), key=lambda event: event.start_time)
     all_plans = list(plans)
     outing = first_outing(ordered_events)
     if outing is None:
         return {}, []
     first_id = outing.event_id
-    target_sealed = any(brief_target(alert, first_id) for alert in sealed_alerts)
+    target_sealed = any(
+        alert.plan.instance_key == outing.instance_key and brief_target(alert, first_id)
+        for alert in sealed_alerts
+    )
     extras: dict[str, str] = {}
     failures: list[str] = []
     deadline = clock.monotonic() + DEFAULT_TIMEOUT_SECONDS
     compact_first = morning_sent and commute_window(day, settings) is not None
     for alert in pending:
-        is_first = alert.event_id == first_id
+        is_first = alert.plan.instance_key == outing.instance_key
         if is_first and not (target_sealed or brief_target(alert, first_id)):
             continue
         full_brief = is_first and not compact_first
         if full_brief:
             request = day_request(day, ordered_events, all_plans, settings, include_commute=True)
         else:
-            event = by_id.get(alert.event_id) or event_from_alert(alert)
+            event = by_instance.get(alert.plan.instance_key) or event_from_alert(alert)
             request = day_request(day, [event], [alert.plan], settings)
         remaining = deadline - clock.monotonic()
         if remaining <= 0:
