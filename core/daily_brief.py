@@ -276,14 +276,28 @@ def prepare_alert_extras(
     pending = [alert for alert in alerts if alert.alert_type == "prep"]
     if not pending:
         return {}, []
-    ordered_events = sorted(events, key=lambda event: event.start_time)
+
+    def event_from_alert(alert: ScheduledAlert) -> CalendarEvent:
+        return CalendarEvent(
+            summary=alert.plan.summary,
+            location=alert.plan.location,
+            start_time=alert.plan.event_start,
+            event_id=alert.event_id,
+            end_time=alert.plan.event_end,
+        )
+
+    by_id = {event.event_id: event for event in events}
+    tomorrow = day + timedelta(days=1)
+    for alert in pending:
+        if alert.event_id not in by_id and _plan_start_date(alert.plan) == tomorrow:
+            by_id[alert.event_id] = event_from_alert(alert)
+    ordered_events = sorted(by_id.values(), key=lambda event: event.start_time)
     all_plans = list(plans)
     outing = first_outing(ordered_events)
     if outing is None:
         return {}, []
     first_id = outing.event_id
     target_sealed = any(brief_target(alert, first_id) for alert in sealed_alerts)
-    by_id = {event.event_id: event for event in ordered_events}
     extras: dict[str, str] = {}
     failures: list[str] = []
     deadline = clock.monotonic() + DEFAULT_TIMEOUT_SECONDS
@@ -296,13 +310,7 @@ def prepare_alert_extras(
         if full_brief:
             request = day_request(day, ordered_events, all_plans, settings, include_commute=True)
         else:
-            event = by_id.get(alert.event_id) or CalendarEvent(
-                summary=alert.plan.summary,
-                location=alert.plan.location,
-                start_time=alert.plan.event_start,
-                event_id=alert.event_id,
-                end_time=alert.plan.event_end,
-            )
+            event = by_id.get(alert.event_id) or event_from_alert(alert)
             request = day_request(day, [event], [alert.plan], settings)
         remaining = deadline - clock.monotonic()
         if remaining <= 0:

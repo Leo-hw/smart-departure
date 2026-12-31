@@ -75,6 +75,75 @@ class DailyBriefTests(unittest.TestCase):
         self.assertEqual(first_outing([earlier, event]), event)
         self.assertEqual(first_outing([earlier]), earlier)
 
+    def previous_night_prep(self):
+        start = datetime(2026, 12, 1, 0, 20, tzinfo=KST)
+        event = CalendarEvent("가상 약속", "가상 장소", start, "night",
+                              end_time=start + timedelta(minutes=45))
+        plan = make_plan(event, 30)
+        stage = plan.stages[0]
+        alert = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
+                               stage_label=stage.label)
+        return event, plan, alert
+
+    def test_previous_night_prep_includes_next_day_outfit(self):
+        event, plan, alert = self.previous_night_prep()
+        self.assertEqual(alert.alert_time, NOW.replace(hour=22, minute=40))
+        context = {}
+        summary = {"feels_min": 5, "feels_max": 8}
+        text = "가상 날씨\n가상 코디"
+        today = []
+        with patch("core.daily_brief.call_day_brief", return_value=(text, summary, None)) as call:
+            extras, failures = prepare_alert_extras(
+                [alert], today, [plan], self.settings, NOW.date(), pca_context=context,
+            )
+        call.assert_called_once()
+        request = call.call_args.args[0]
+        self.assertEqual(today, [])
+        self.assertEqual(request["date"], NOW.date().isoformat())
+        self.assertEqual(request["window"], {
+            "start": "2026-11-30T23:40:00+09:00", "end": "2026-12-01T01:35:00+09:00",
+        })
+        self.assertEqual(request["segments"], [{
+            "start": event.start_time.isoformat(), "end": event.end_time.isoformat(),
+            "title": event.summary, "location": event.location, "occasion": "casual",
+        }])
+        self.assertEqual(failures, [])
+        self.assertEqual(extras, {alert.dedup_key: text})
+        self.assertEqual(context, {alert.dedup_key: summary})
+
+    def test_previous_night_prep_deduplicates_outfit_event(self):
+        event, plan, alert = self.previous_night_prep()
+        existing = replace(event, summary="수정된 가상 약속")
+        with patch("core.daily_brief.call_day_brief", return_value=("코디", None, None)) as call:
+            prepare_alert_extras([alert], [existing], [plan], self.settings, NOW.date())
+        call.assert_called_once()
+        self.assertEqual([s["title"] for s in call.call_args.args[0]["segments"]], [existing.summary])
+
+    def test_previous_night_prep_preserves_today_first_outing(self):
+        event, plan, alert = self.previous_night_prep()
+        today, today_plan, _ = self.trip_preps()
+        with patch("core.daily_brief.call_day_brief", return_value=("날씨\n코디", None, None)) as call:
+            extras, failures = prepare_alert_extras(
+                [alert], [today], [today_plan, plan], self.settings, NOW.date(),
+            )
+        call.assert_called_once()
+        self.assertEqual([s["title"] for s in call.call_args.args[0]["segments"]], [event.summary])
+        self.assertEqual(extras, {alert.dedup_key: "날씨"})
+        self.assertEqual(failures, [])
+
+    def test_previous_night_prep_excludes_unrelated_tomorrow_plans(self):
+        event, plan, alert = self.previous_night_prep()
+        other = replace(event, event_id="other", summary="다른 가상 약속",
+                        start_time=event.start_time.replace(hour=9), end_time=None)
+        with patch("core.daily_brief.call_day_brief", return_value=("날씨\n코디", None, None)) as call:
+            extras, failures = prepare_alert_extras(
+                [alert], [], [plan, make_plan(other, 20)], self.settings, NOW.date(),
+            )
+        call.assert_called_once()
+        self.assertEqual([s["title"] for s in call.call_args.args[0]["segments"]], [event.summary])
+        self.assertEqual(extras, {alert.dedup_key: "날씨\n코디"})
+        self.assertEqual(failures, [])
+
     def test_followup_requires_target_and_expires_at_start(self):
         event, plan, (first, last) = self.trip_preps()
         departure = ScheduledAlert("departure", plan.departure_time, plan)
