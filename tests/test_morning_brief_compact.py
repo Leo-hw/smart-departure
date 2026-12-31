@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -141,14 +142,16 @@ class MorningBriefCompactTests(unittest.TestCase):
                 self.assertIn("가짜 날씨", extras[clothing.dedup_key])
 
     @contextmanager
-    def main_case(self, failed_channels=(), denied=(), failed_prep=False):
+    def main_case(self, failed_channels=(), denied=(), failed_prep=False, stages=None):
         event = CalendarEvent("가상 일정", "가상 장소", NOW.replace(hour=9, minute=30), "first")
         plan = make_plan(event, 20)
-        clothing = plan.stages[1]
-        alert = ScheduledAlert(
-            "prep", clothing.alert_time, plan,
-            stage_id=clothing.stage_id, stage_label=clothing.label,
-        )
+        if stages:
+            plan = replace(plan, stages=stages)
+        alerts = [
+            ScheduledAlert("prep", stage.alert_time, plan,
+                           stage_id=stage.stage_id, stage_label=stage.label)
+            for stage in (stages or plan.stages[1:])
+        ]
         day_key = f"brief:day:{NOW.date().isoformat()}"
         morning = PlainTextAlert(
             day_key, day_key, datetime.combine(NOW.date() + timedelta(days=1), time.min, KST), "",
@@ -178,7 +181,7 @@ class MorningBriefCompactTests(unittest.TestCase):
             patch.object(entrypoint, "get_trip_candidates", return_value=[]),
             patch.object(entrypoint, "get_day_events", return_value=[event]),
             patch.object(entrypoint, "load_or_build_daily_schedule", return_value=[plan]),
-            patch.object(entrypoint, "get_alert_candidates", return_value=[alert]),
+            patch.object(entrypoint, "get_alert_candidates", return_value=alerts),
             patch.object(entrypoint, "send_failure_notification"),
             patch("core.notifier._send_channel", side_effect=fake_send) as send,
             patch("core.notifier.pca_enabled", return_value=True),
@@ -187,7 +190,7 @@ class MorningBriefCompactTests(unittest.TestCase):
             redirect_stdout(stdout),
         ):
             fake_datetime.now.return_value = NOW
-            yield morning, alert, send, stdout, Path(tempdir) / "sent_alerts.json", pca
+            yield morning, alerts[0], send, stdout, Path(tempdir) / "sent_alerts.json", pca
 
     def test_main_uses_dedup_record_for_morning_sent(self):
         for morning_sent in (True, False):
@@ -275,6 +278,57 @@ class MorningBriefCompactTests(unittest.TestCase):
             c.args[2].count("가짜 날씨") for c in send.call_args_list
             if delivered_day or c.args[1].dedup_key != day
         )
+
+    def run_transferred(self, *, fail=False, deny=False):
+        stages = (
+            PrepStage("옷 입기", NOW - timedelta(minutes=20)),
+            PrepStage("외출 준비", NOW - timedelta(minutes=10)),
+        )
+        with self.main_case(stages=stages, failed_prep=fail,
+                            denied=("prep",) if deny else ()) as case:
+            morning, original, send, _, path, _ = case
+            day = morning.dedup_key
+            with (
+                patch.object(entrypoint, "datetime", wraps=datetime) as clock,
+                patch("core.dedup._current_time_kst") as dedup_clock,
+            ):
+                clock.now.return_value = dedup_clock.return_value = NOW - timedelta(minutes=5)
+                entrypoint.main()
+                first = json.loads(path.read_text())
+                self.assertEqual(first[short_id(original.dedup_key)]["status"], "skipped")
+                send.assert_called_once()
+                latest = send.call_args.args[1]
+                self.assertEqual(latest.stage_id, stages[1].stage_id)
+                if fail:
+                    self.assertNotIn(short_id(latest.dedup_key), first)
+                else:
+                    self.assertEqual(first[short_id(latest.dedup_key)]["status"], "sent")
+                self.assertEqual(self.full_count(send, day, delivered_day=True), 0 if deny else 1)
+                clock.now.return_value = dedup_clock.return_value = NOW + timedelta(minutes=5)
+                with patch.object(entrypoint, "call_day_brief", wraps=call_day_brief) as brief:
+                    entrypoint.main()
+            return day, first, json.loads(path.read_text()), brief, send
+
+    def test_transferred_full_prep_before_morning_suppresses_day_brief(self):
+        day, first, _, brief, send = self.run_transferred()
+        self.assertEqual(first[short_id(day)]["status"], "sent")
+        brief.assert_not_called()
+        send.assert_called_once()
+        self.assertEqual(self.full_count(send, day, delivered_day=True), 1)
+
+    def test_transferred_prep_send_failure_keeps_morning_brief(self):
+        day, first, second, brief, send = self.run_transferred(fail=True)
+        self.assertNotIn(short_id(day), first)
+        brief.assert_called_once()
+        self.assertIn(day, [c.args[1].dedup_key for c in send.call_args_list])
+        self.assertEqual(second[short_id(day)]["status"], "sent")
+
+    def test_transferred_prep_outfit_denied_keeps_morning_brief(self):
+        day, first, second, brief, send = self.run_transferred(deny=True)
+        self.assertNotIn(short_id(day), first)
+        brief.assert_called_once()
+        self.assertIn(day, [c.args[1].dedup_key for c in send.call_args_list])
+        self.assertEqual(second[short_id(day)]["status"], "sent")
 
     def test_morning_failure_then_full_prep_stops_next_morning_retry(self):
         with self.main_case(failed_channels=("discord",)) as case:

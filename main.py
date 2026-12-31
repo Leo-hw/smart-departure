@@ -384,9 +384,16 @@ def main() -> int:
                         ):
                             outing = first_outing(sorted(day_events, key=lambda e: e.start_time))
                             if outing:
+                                target_skipped = any(
+                                    a.plan.instance_key == outing.instance_key
+                                    and brief_target(a, outing.event_id)
+                                    for a in skipped
+                                )
                                 full_prep_keys = {
                                     a.dedup_key for a in remaining_alerts
-                                    if a.plan.instance_key == outing.instance_key and brief_target(a, outing.event_id)
+                                    if a.alert_type == "prep"
+                                    and a.plan.instance_key == outing.instance_key
+                                    and (target_skipped or brief_target(a, outing.event_id))
                                 }
                         try:
                             extras, reasons = prepare_alert_extras(
