@@ -44,6 +44,7 @@ from core.record_warning import claim_record_warning_day
 from core.scheduler import (
     ScheduledAlert,
     _get_prep_stages,
+    classify_alert,
     get_alert_candidates,
     get_departure_update_candidates,
     load_or_build_daily_schedule,
@@ -178,13 +179,15 @@ def _send_and_record(
 
 def _outfit_history(
     previous: list[ScheduledAlert], departures: list[ScheduledAlert],
-) -> tuple[list[ScheduledAlert], set[str], list[ScheduledAlert]]:
+    now: datetime, settings: dict[str, Any],
+) -> tuple[list[ScheduledAlert], set[str], list[ScheduledAlert], list[ScheduledAlert]]:
     prior = {a.dedup_key: a for a in previous if a.alert_type == "prep"}
-    # On retry the scheduler may already have expired all prep candidates.
+    restored_keys = set()
     for departure in departures:
         for stage in _get_prep_stages(departure.plan):
             prep = ScheduledAlert("prep", stage.alert_time, departure.plan,
                                   stage_id=stage.stage_id, stage_label=stage.label)
+            restored_keys.add(prep.dedup_key)
             prior.setdefault(prep.dedup_key, prep)
     items = [*departures, *prior.values()]
     statuses = get_record_statuses(items) if items else []
@@ -192,7 +195,13 @@ def _outfit_history(
     records = list(zip(prior.values(), statuses[len(departures):]))
     sent = {a.event_id for a, status in records if status == "sent"}
     carried = [a for a, status in records if status == "skipped" and a.event_id not in sent]
-    return sent_departures, sent, carried
+    # Unrecorded expired stages qualify only for the departure follow-up.
+    expired = [
+        a for a, status in records
+        if status is None and a.dedup_key in restored_keys and a.event_id not in sent
+        and classify_alert(a, now, settings) == "expired"
+    ]
+    return sent_departures, sent, carried, expired
 
 
 def main() -> int:
@@ -254,12 +263,14 @@ def main() -> int:
                     a for a in alert_candidates
                     if a.alert_type == "departure" and a.plan.departure_time <= now < a.plan.event_start
                 ]
-                sent_departures, sent_events, carried = _outfit_history(
-                    dedup_skipped_alerts, active_departures
+                sent_departures, sent_events, carried, expired = _outfit_history(
+                    dedup_skipped_alerts, active_departures, now, settings
                 )
                 sealed_keys = {a.dedup_key for a in sealed_alerts}
                 skipped.extend(a for a in carried if a.dedup_key not in sealed_keys)
-                eligible = first_outing_outfit_due(sent_departures, skipped, sent_events, now)
+                eligible = first_outing_outfit_due(
+                    sent_departures, [*skipped, *expired], sent_events, now
+                )
                 if prep_pending or eligible:
                     _, already = filter_pending_decisions(
                         [_day_candidate("brief:day", now)], settings=settings

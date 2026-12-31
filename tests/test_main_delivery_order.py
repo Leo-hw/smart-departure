@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import main
-from core import daily_brief, dedup
+from core import daily_brief, dedup, scheduler
 from core.calendar_service import CalendarEvent, TripEvent
 from core.notifier import NotificationDelivery, PlainTextAlert
 from core.privacy import short_id
@@ -381,6 +381,74 @@ class DeliveryOrderTests(unittest.TestCase):
             self.assertEqual(main.main(), 1)
         self.assertEqual(self.send.call_args_list[0].args[0], [self.departure])
         self.warn.assert_called_once()
+
+    def expired_departure(self, minute=5):
+        departure = self.departure.alert_time.replace(hour=9)
+        now = departure.replace(minute=minute)
+        self.set_clock(now)
+        stages = (PrepStage("준비 시작", departure - timedelta(minutes=55)),
+                  PrepStage("옷 입기", departure - timedelta(minutes=45)))
+        plan = replace(self.departure.plan, departure_time=departure, stages=stages,
+                       prep_alert_time=stages[0].alert_time,
+                       event_start=departure + timedelta(minutes=30))
+        main.load_or_build_daily_schedule.return_value = [plan]
+        event = CalendarEvent("test", "test", plan.event_start, plan.event_id)
+
+        def events(*args, **kwargs):
+            self.trace.append("events")
+            return [event]
+
+        main.get_day_events.side_effect = events
+        candidates = scheduler.get_alert_candidates([plan], main.load_settings.return_value, now=now)
+        self.assertEqual([a.alert_type for a in candidates], ["departure"])
+        self.candidates.return_value = candidates
+        self.departure = candidates[0]
+        return main._day_candidate("brief:first-outfit", now).dedup_key
+
+    def test_expired_unrecorded_prep_sends_first_outfit_once(self):
+        key = self.expired_departure()
+        expected = [self.departure.dedup_key, key]
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), expected)
+        saved = self.trace.index(("saved", [self.departure]))
+        self.assertLess(self.trace.index(("send", [self.departure])), saved)
+        self.assertLess(saved, self.trace.index("events"))
+        self.assertLess(saved, self.trace.index("brief"))
+        self.expired_departure(10)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), expected)
+        for brief in (key, self.day_key):
+            self.assertEqual(self.stored()[short_id(brief)]["status"], "sent")
+
+    def test_expired_unrecorded_prep_skips_outfit_when_other_prep_sent(self):
+        self.expired_departure()
+        plan = self.departure.plan
+        stage = plan.stages[0]
+        prep = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id)
+        dedup.mark_successful_deliveries([prep], settings={})
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key])
+        main.call_day_brief.assert_not_called()
+
+    def test_expired_unrecorded_prep_skips_outfit_when_day_sent(self):
+        self.expired_departure()
+        day = main._day_candidate("brief:day", main.datetime.now())
+        dedup.mark_successful_deliveries([day], settings={})
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key])
+        main.call_day_brief.assert_not_called()
+
+    def test_expired_unrecorded_prep_retries_failed_outfit_only(self):
+        key = self.expired_departure()
+        self.failed.add(key)
+        self.assertEqual(main.main(), 1)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+        self.assertNotIn(short_id(self.day_key), self.stored())
+        self.failed.clear()
+        self.expired_departure(10)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key, key])
+        self.assertEqual(self.stored()[short_id(self.day_key)]["status"], "sent")
 
     def test_first_outfit_followup_sent_once(self):
         self.sealed_departure()
