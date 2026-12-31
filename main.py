@@ -235,6 +235,7 @@ def main() -> int:
         morning_brief_key: str | None = None
         full_prep_keys: set[str] = set()
         now = datetime.now(ZoneInfo("Asia/Seoul"))
+        followup = None
         morning_due = morning_is_due(now, settings)
         if not outfit_enabled():
             if morning_due:
@@ -246,7 +247,6 @@ def main() -> int:
             if morning_due and trip_today:
                 morning_skips.append("trip_brief_today")
             prep_pending = any(alert.alert_type == "prep" for alert in remaining_alerts)
-            followup = None
             skipped = list(sealed_alerts)
             already = []
             try:
@@ -379,8 +379,11 @@ def main() -> int:
         )
         deliveries.extend(final_results)
         if any(
-            item.success and item.outfit_attached and item.dedup_key in full_prep_keys
-            and item.dedup_key in extras
+            item.success and (
+                (followup is not None and item.dedup_key == followup.dedup_key)
+                or (item.outfit_attached and item.dedup_key in full_prep_keys
+                    and item.dedup_key in extras)
+            )
             for item in final_results
         ):
             try:

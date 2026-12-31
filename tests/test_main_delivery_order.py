@@ -128,6 +128,70 @@ class DeliveryOrderTests(unittest.TestCase):
         self.candidates.return_value = [replace(self.prep, evaluated_at=now), self.departure]
         return "brief:first-outfit:" + now.date().isoformat()
 
+    def set_clock(self, now):
+        main.datetime.now.return_value = now
+        dedup._current_time_kst.return_value = now
+
+    def early_departure(self):
+        os.environ["WORK_ADDRESS"] = "fake-work"
+        main.load_settings.return_value["commute"] = {
+            "enabled": True, "weekdays": ["mon"], "leave": "07:30", "return": "18:00",
+        }
+        self.morning.side_effect = daily_brief.morning_is_due
+        main.morning_brief_wanted.side_effect = daily_brief.morning_brief_wanted
+        self.morning_time = self.departure.alert_time
+        early = self.morning_time - timedelta(minutes=30)
+        prep_time = early - timedelta(minutes=1)
+        plan = replace(self.departure.plan, departure_time=early, prep_alert_time=prep_time,
+                       travel_minutes=90)
+        main.load_or_build_daily_schedule.return_value = [plan]
+        self.prep = replace(self.prep, alert_time=prep_time, plan=plan)
+        self.departure = replace(self.departure, alert_time=early, plan=plan)
+        self.set_clock(early)
+        return self.sealed_departure()
+
+    def delivery_keys(self):
+        return [a.dedup_key for call in self.send.call_args_list for a in call.args[0]]
+
+    def test_early_first_outfit_success_suppresses_morning_brief(self):
+        key = self.early_departure()
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+        self.assertEqual(self.stored()[short_id(key)]["status"], "sent")
+        self.assertEqual(self.stored()[short_id(self.day_key)]["status"], "sent")
+
+        self.set_clock(self.morning_time)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+        main.call_day_brief.assert_called_once()
+
+    def test_early_first_outfit_failure_allows_morning_brief(self):
+        key = self.early_departure()
+        self.failed.add(key)
+        self.assertEqual(main.main(), 1)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+        self.assertNotIn(short_id(self.day_key), self.stored())
+
+        self.failed.clear()
+        self.set_clock(self.morning_time)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key, self.day_key])
+        self.assertEqual(self.stored()[short_id(self.day_key)]["status"], "sent")
+
+    def test_early_first_outfit_denied_allows_morning_brief(self):
+        key = self.early_departure()
+        self.send.side_effect = self.deny_brief
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+        self.assertEqual(self.stored()[short_id(key)]["status"], "skipped")
+        self.assertNotIn(short_id(self.day_key), self.stored())
+
+        self.send.side_effect = self.fake_send
+        self.set_clock(self.morning_time)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key, self.day_key])
+        self.assertEqual(self.stored()[short_id(self.day_key)]["status"], "sent")
+
     def test_sealed_first_prep_at_departure_sends_outfit_after_departure(self):
         key = self.sealed_departure()
         self.assertEqual(main.main(), 0)
