@@ -138,7 +138,16 @@ def morning_brief_wanted(
     """출근일이면 항상, 그 외에는 일정과 계획이 모두 없을 때만 보낸다."""
     if commute_window(day, settings) is not None:
         return True
-    return not day_events and not plans
+    # 자정 직후 다음 날 일정 계획(T-076)은 아침 브리프 판단에서 뺀다.
+    day_plans = [plan for plan in plans if _plan_start_date(plan) <= day]
+    return not day_events and not day_plans
+
+
+def _plan_start_date(plan: SchedulePlan) -> date:
+    start = plan.event_start
+    if start.tzinfo is None:
+        return start.date()
+    return start.astimezone(KST).date()
 
 
 def _parse_brief_time(raw_time: object, default: time) -> time:

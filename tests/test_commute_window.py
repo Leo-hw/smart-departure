@@ -173,6 +173,14 @@ class CommuteWindowTests(unittest.TestCase):
     def test_morning_brief_wanted_on_commute_day_with_events(self):
         self.assertTrue(morning_brief_wanted(NOW.date(), self.events, self.plans, self.settings))
 
+    def test_morning_brief_wanted_ignores_next_day_plans(self):
+        self.commute["enabled"] = False
+        tomorrow = (NOW + timedelta(days=1)).replace(hour=0, minute=20)
+        event = CalendarEvent("가상 일정", "가상 장소", tomorrow, "after-midnight")
+        plans = [make_plan(event, 30)]
+        self.assertTrue(morning_brief_wanted(NOW.date(), [], plans, self.settings))
+        self.assertFalse(morning_brief_wanted(NOW.date(), [], self.plans + plans, self.settings))
+
     def test_morning_brief_wanted_falls_back_when_commute_inactive(self):
         for case, day, commute, env in (
             ("disabled", NOW.date(), {"enabled": False}, {}),

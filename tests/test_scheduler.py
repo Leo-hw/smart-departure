@@ -979,6 +979,91 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(later, [])
         self.assertEqual(len(skipped), 1)
 
+    def _after_midnight_event(self):
+        return CalendarEvent(
+            "test", "Gangnam", datetime(2027, 1, 1, 0, 20, tzinfo=KST), "event-midnight",
+        )
+
+    def test_next_day_after_midnight_event_included_when_departure_today(self):
+        event = self._after_midnight_event()
+        now = datetime(2026, 12, 31, 23, 0, tzinfo=KST)
+        with patch("core.scheduler.build_departure_decisions", return_value=[
+            self._decision(event, 30)
+        ]):
+            plans = build_daily_plans(self.settings, now=now, events=[event])
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0].event_id, "event-midnight")
+        self.assertEqual(plans[0].departure_time, datetime(2026, 12, 31, 23, 40, tzinfo=KST))
+        departure_now = datetime(2026, 12, 31, 23, 40, tzinfo=KST)
+        candidates = [
+            alert for alert in get_alert_candidates(plans, self.settings, now=departure_now)
+            if alert.alert_type == "departure"
+        ]
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0].classification, "on_time")
+
+    def test_next_day_event_with_next_day_alerts_excluded(self):
+        late_morning = CalendarEvent(
+            "test", "Gangnam", datetime(2027, 1, 1, 10, 0, tzinfo=KST), "event-morning",
+        )
+        early_morning = CalendarEvent(
+            "test", "Gangnam", datetime(2027, 1, 1, 5, 0, tzinfo=KST), "event-dawn",
+        )
+        now = datetime(2026, 12, 31, 23, 0, tzinfo=KST)
+        decisions = [
+            self._decision(late_morning, 30),
+            self._decision(early_morning, 150, transport="car"),
+        ]
+        with patch("core.scheduler.build_departure_decisions", return_value=decisions):
+            plans = build_daily_plans(self.settings, now=now, events=[late_morning, early_morning])
+            # 05:00 일정의 가장 이른 준비 단계가 내일 01시대인지 확인용으로 직접 계산한다.
+            dawn_departure = early_morning.start_time - timedelta(minutes=160)
+        self.assertEqual(plans, [])
+        self.assertEqual(dawn_departure, datetime(2027, 1, 1, 2, 20, tzinfo=KST))
+        self.assertEqual((dawn_departure - timedelta(minutes=60)).hour, 1)
+
+    def test_after_midnight_departure_not_resent_after_rebuild(self):
+        event = self._after_midnight_event()
+        sent_time = datetime(2026, 12, 31, 23, 40, tzinfo=KST)
+        rebuild_time = datetime(2027, 1, 1, 0, 5, tzinfo=KST)
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                "core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent_alerts.json"
+            ), patch("core.scheduler._get_today_events", return_value=[event]), patch(
+                "core.scheduler.build_departure_decisions",
+                side_effect=lambda events, now=None: [self._decision(event, 30)],
+            ):
+                first = load_or_build_daily_schedule(self.settings, now=sent_time)
+                sent = [
+                    alert for alert in get_alert_candidates(first, self.settings, now=sent_time)
+                    if alert.alert_type == "departure"
+                ]
+                pending, _ = filter_pending_decisions(sent, self.settings, now=sent_time)
+                mark_successful_deliveries(pending, self.settings, now=sent_time)
+                rebuilt = load_or_build_daily_schedule(self.settings, now=rebuild_time)
+                again = get_alert_candidates(rebuilt, self.settings, now=rebuild_time)
+                later, skipped = filter_pending_decisions(again, self.settings, now=rebuild_time)
+            snapshot = json.loads(schedule_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(len(rebuilt), 1)
+        self.assertEqual([alert.alert_type for alert in later if alert.alert_type == "departure"], [])
+        self.assertIn(pending[0].dedup_key, [alert.dedup_key for alert in skipped])
+        self.assertEqual(snapshot["date"], "2027-01-01")
+
+    def test_today_events_lookahead_extends_to_next_morning(self):
+        from core.scheduler import _get_today_events
+
+        for now, hours in (
+            (datetime(2026, 12, 31, 23, 0, tzinfo=KST), 7),
+            (datetime(2026, 12, 31, 9, 0, tzinfo=KST), 21),
+        ):
+            with self.subTest(now=now), patch(
+                "core.scheduler.get_upcoming_events", return_value=[]
+            ) as upcoming:
+                _get_today_events(now)
+            upcoming.assert_called_once_with(lookahead_hours=hours)
+
     def _sent_departure(self, tempdir, first, drop_time=False, skipped=False):
         path = Path(tempdir) / "sent_alerts.json"
         patcher = patch("core.dedup.SENT_ALERTS_PATH", path)

@@ -29,6 +29,8 @@ _TRANSIT_FIRST_LOOKUP_CAP_MINUTES = 120
 _DEPARTURE_RECHECK_LEAD_MINUTES = 10
 # 추측값(settings 키 아님): 보낸 출발 시각보다 이만큼 이상 앞당겨지면 정정 알림 후보.
 _DEPARTURE_UPDATE_THRESHOLD_MINUTES = 10
+# 추측값(settings 키 아님): 다음 날 06시 전에 시작하는 일정까지 조회해 전날 준비·출발 알림을 계산한다.
+_NEXT_DAY_LOOKAHEAD_HOURS = 6
 
 
 @dataclass(frozen=True)
@@ -127,15 +129,13 @@ def build_daily_plans(
     events: Iterable[CalendarEvent] | None = None,
     prior_plans: Iterable[SchedulePlan] = (),
 ) -> list[SchedulePlan]:
-    """Create today's schedule plans from calendar events and travel times."""
+    """Create today's plans, including next-day events whose first alert falls today."""
     current_time = _ensure_kst(now or _current_time_kst())
     source_events = list(events) if events is not None else _get_today_events(current_time)
     prior_by_id = {plan.event_id: plan for plan in prior_plans}
     decisions = build_departure_decisions(source_events, now=current_time)
     plans: list[SchedulePlan] = []
     for decision in decisions:
-        if decision.event.start_time.date() != current_time.date():
-            continue
         travel_minutes, trusted_minutes, is_estimated = _stable_transit_minutes(
             decision, prior_by_id.get(decision.event.event_id)
         )
@@ -144,6 +144,14 @@ def build_daily_plans(
         )
         occasion = classify_occasion(decision.event, settings)
         stages = _build_stages(occasion, departure_time, settings)
+        start_date = _ensure_kst(decision.event.start_time).date()
+        today = current_time.date()
+        if start_date != today:
+            if start_date != today + timedelta(days=1):
+                continue
+            first_alert = min([departure_time, *(stage.alert_time for stage in stages)])
+            if _ensure_kst(first_alert).date() != today:
+                continue
         plans.append(
             SchedulePlan(
                 event_id=decision.event.event_id,
@@ -434,7 +442,11 @@ def _get_prep_stages(plan: SchedulePlan) -> list[PrepStage]:
 
 
 def _get_today_events(current_time: datetime) -> list[CalendarEvent]:
-    end_of_day = datetime.combine(current_time.date(), time.max, tzinfo=KST)
+    end_of_day = datetime.combine(
+        current_time.date() + timedelta(days=1),
+        time(_NEXT_DAY_LOOKAHEAD_HOURS),
+        tzinfo=KST,
+    )
     remaining_seconds = max(0, int((end_of_day - current_time).total_seconds()))
     remaining_hours = max(1, int((remaining_seconds + 3599) / 3600))
     return get_upcoming_events(lookahead_hours=remaining_hours)
