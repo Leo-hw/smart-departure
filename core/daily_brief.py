@@ -246,15 +246,15 @@ def first_outing(ordered_events: list[CalendarEvent]) -> CalendarEvent | None:
 
 
 def first_outing_outfit_due(
-    departures: Iterable[ScheduledAlert], skipped: Iterable[ScheduledAlert],
-    sent_events: set[str], now: datetime,
+    departures: Iterable[ScheduledAlert], missing_outfit_stages: Iterable[ScheduledAlert],
+    outfit_received: set[str], now: datetime,
 ) -> set[str]:
     """Narrow candidates before the calendar lookup confirms the first outing."""
-    targets = {a.event_id for a in skipped if brief_target(a, a.event_id)}
+    target_events = {a.event_id for a in missing_outfit_stages if brief_target(a, a.event_id)}
     return {
         a.event_id for a in departures
         if a.alert_type == "departure" and a.plan.departure_time <= now < a.plan.event_start
-        and a.event_id in targets and a.event_id not in sent_events
+        and a.event_id in target_events and a.event_id not in outfit_received
     }
 
 

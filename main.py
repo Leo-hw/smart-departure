@@ -28,7 +28,7 @@ from core.daily_brief import (
 )
 from core.dedup import (
     filter_pending_decisions,
-    get_record_statuses,
+    get_delivery_records,
     mark_skipped_deliveries,
     mark_successful_deliveries,
 )
@@ -162,8 +162,12 @@ def _send_and_record(
         if alert.dedup_key in successful_keys
     ]
     if successful_alerts:
+        outfit_keys = {d.dedup_key for d in deliveries if d.success and d.outfit_attached}
         try:
-            mark_successful_deliveries(successful_alerts, settings=settings)
+            mark_successful_deliveries(
+                successful_alerts, settings=settings,
+                **({"outfit_keys": outfit_keys} if outfit_keys else {}),
+            )
         except OSError as exc:
             if record_errors is not None:
                 record_errors.append(exc)
@@ -190,18 +194,27 @@ def _outfit_history(
             restored_keys.add(prep.dedup_key)
             prior.setdefault(prep.dedup_key, prep)
     items = [*departures, *prior.values()]
-    statuses = get_record_statuses(items) if items else []
-    sent_departures = [a for a, status in zip(departures, statuses) if status == "sent"]
-    records = list(zip(prior.values(), statuses[len(departures):]))
-    sent = {a.event_id for a, status in records if status == "sent"}
-    carried = [a for a, status in records if status == "skipped" and a.event_id not in sent]
-    # Unrecorded expired stages qualify only for the departure follow-up.
-    expired = [
-        a for a, status in records
-        if status is None and a.dedup_key in restored_keys and a.event_id not in sent
-        and classify_alert(a, now, settings) == "expired"
-    ]
-    return sent_departures, sent, carried, expired
+    history = get_delivery_records(items, now) if items else []
+    sent_departures = [a for a, (status, _) in zip(departures, history) if status == "sent"]
+    records = list(zip(prior.values(), history[len(departures):]))
+    # Legacy sent records lack an attachment flag. Preserve their duplicate protection.
+    outfit_received = {
+        a.event_id for a, (status, attached) in records
+        if status == "sent" and attached is not False
+    }
+    carried = []
+    followup_only = []
+    for alert, (status, attached) in records:
+        if alert.event_id in outfit_received:
+            continue
+        if status == "skipped":
+            carried.append(alert)
+        elif status == "sent" and attached is False:
+            followup_only.append(alert)
+        elif (status is None and alert.dedup_key in restored_keys
+              and classify_alert(alert, now, settings) == "expired"):
+            followup_only.append(alert)
+    return sent_departures, outfit_received, carried, followup_only
 
 
 def main() -> int:
@@ -263,13 +276,14 @@ def main() -> int:
                     a for a in alert_candidates
                     if a.alert_type == "departure" and a.plan.departure_time <= now < a.plan.event_start
                 ]
-                sent_departures, sent_events, carried, expired = _outfit_history(
+                sent_departures, outfit_received, carried, followup_only = _outfit_history(
                     dedup_skipped_alerts, active_departures, now, settings
                 )
+                skipped = [a for a in sealed_alerts if a.event_id not in outfit_received]
                 sealed_keys = {a.dedup_key for a in sealed_alerts}
                 skipped.extend(a for a in carried if a.dedup_key not in sealed_keys)
                 eligible = first_outing_outfit_due(
-                    sent_departures, [*skipped, *expired], sent_events, now
+                    sent_departures, [*skipped, *followup_only], outfit_received, now
                 )
                 if prep_pending or eligible:
                     _, already = filter_pending_decisions(

@@ -82,12 +82,13 @@ class DeliveryOrderTests(unittest.TestCase):
         self.trace.append(("send", list(alerts)))
         return [
             NotificationDelivery("discord", a.event_id, a.dedup_key not in self.failed,
-                                 dedup_key=a.dedup_key)
+                                 dedup_key=a.dedup_key,
+                                 outfit_attached=bool((kwargs.get("extras") or {}).get(a.dedup_key)))
             for a in alerts
         ]
 
-    def save(self, alerts, settings):
-        dedup.mark_successful_deliveries(alerts, settings)
+    def save(self, alerts, settings, **kwargs):
+        dedup.mark_successful_deliveries(alerts, settings, **kwargs)
         self.trace.append(("saved", list(alerts)))
 
     def stored(self):
@@ -382,11 +383,11 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual(self.send.call_args_list[0].args[0], [self.departure])
         self.warn.assert_called_once()
 
-    def expired_departure(self, minute=5):
+    def expired_departure(self, minute=5, lead=55):
         departure = self.departure.alert_time.replace(hour=9)
         now = departure.replace(minute=minute)
         self.set_clock(now)
-        stages = (PrepStage("준비 시작", departure - timedelta(minutes=55)),
+        stages = (PrepStage("준비 시작", departure - timedelta(minutes=lead)),
                   PrepStage("옷 입기", departure - timedelta(minutes=45)))
         plan = replace(self.departure.plan, departure_time=departure, stages=stages,
                        prep_alert_time=stages[0].alert_time,
@@ -400,9 +401,10 @@ class DeliveryOrderTests(unittest.TestCase):
 
         main.get_day_events.side_effect = events
         candidates = scheduler.get_alert_candidates([plan], main.load_settings.return_value, now=now)
-        self.assertEqual([a.alert_type for a in candidates], ["departure"])
+        expected = ["prep", "prep", "departure"] if minute == 0 else ["departure"]
+        self.assertEqual([a.alert_type for a in candidates], expected)
         self.candidates.return_value = candidates
-        self.departure = candidates[0]
+        self.departure = candidates[-1]
         return main._day_candidate("brief:first-outfit", now).dedup_key
 
     def test_expired_unrecorded_prep_sends_first_outfit_once(self):
@@ -420,15 +422,74 @@ class DeliveryOrderTests(unittest.TestCase):
         for brief in (key, self.day_key):
             self.assertEqual(self.stored()[short_id(brief)]["status"], "sent")
 
-    def test_expired_unrecorded_prep_skips_outfit_when_other_prep_sent(self):
-        self.expired_departure()
+    def prep_stage(self, index):
         plan = self.departure.plan
-        stage = plan.stages[0]
-        prep = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id)
-        dedup.mark_successful_deliveries([prep], settings={})
+        stage = plan.stages[index]
+        return ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
+                              stage_label=stage.label)
+
+    def test_expired_target_after_plain_prep_sends_once(self):
+        key = self.expired_departure()
+        dedup.mark_successful_deliveries([self.prep_stage(0)], {})
+        self.assertEqual(main.main(), 0)
+        self.expired_departure(10)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+
+    def test_plain_prep_at_seven_then_departure_at_nine(self):
+        key = self.expired_departure(0, lead=120)
+        prep = self.prep_stage(0)
+        self.set_clock(prep.alert_time)
+        self.candidates.return_value = scheduler.get_alert_candidates(
+            [prep.plan], main.load_settings.return_value, now=prep.alert_time)
+        self.assertEqual(main.main(), 0)
+        self.assertIs(self.stored()[short_id(prep.dedup_key)]["outfit_attached"], False)
+        for minute in (0, 5):
+            self.expired_departure(minute, lead=120)
+            self.assertEqual(main.main(), 0)
+            self.assertEqual(self.delivery_keys(), [prep.dedup_key, self.departure.dedup_key, key])
+
+    def test_skipped_target_after_plain_prep_retries_only_outfit(self):
+        key = self.expired_departure()
+        dedup.mark_successful_deliveries([self.prep_stage(0)], {})
+        dedup.mark_skipped_deliveries([self.prep_stage(1)], {})
+        self.failed.add(key)
+        self.assertEqual(main.main(), 1)
+        self.failed.clear()
+        self.expired_departure(10)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key, key])
+
+    def test_legacy_prep_still_blocks_followup(self):
+        self.expired_departure()
+        prep = self.prep_stage(0)
+        dedup.mark_successful_deliveries([prep], {})
+        records = self.stored()
+        del records[short_id(prep.dedup_key)]["outfit_attached"]
+        self.path.write_text(json.dumps(records))
         self.assertEqual(main.main(), 0)
         self.assertEqual(self.delivery_keys(), [self.departure.dedup_key])
-        main.call_day_brief.assert_not_called()
+
+    def check_channel_results(self, attached_success):
+        key = self.expired_departure()
+        target = self.prep_stage(1)
+        plain = NotificationDelivery("discord", target.event_id, True, dedup_key=target.dedup_key)
+        attached = replace(plain, channel="telegram", success=attached_success, outfit_attached=True)
+        with patch.object(main, "send_notifications", return_value=[plain, attached]):
+            main._send_and_record([target], {}, extras={target.dedup_key: "outfit"})
+        record = self.stored()[short_id(target.dedup_key)]
+        self.assertEqual(record["status"], "sent")
+        self.assertIs(record["outfit_attached"], attached_success)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key] +
+                         ([] if attached_success else [key]))
+
+    def test_failed_attachment_with_plain_success_gets_followup(self):
+        self.check_channel_results(False)
+
+    def test_one_successful_attachment_blocks_followup(self):
+        self.check_channel_results(True)
 
     def test_expired_unrecorded_prep_skips_outfit_when_day_sent(self):
         self.expired_departure()
@@ -472,7 +533,7 @@ class DeliveryOrderTests(unittest.TestCase):
 
     def test_first_outfit_skipped_when_prep_already_sent(self):
         first, latest = self.trip_candidates()
-        dedup.mark_successful_deliveries([latest], settings={})
+        dedup.mark_successful_deliveries([latest], settings={}, outfit_keys={latest.dedup_key})
         self.candidates.return_value = [replace(first, evaluated_at=self.departure.alert_time),
                                         latest, replace(self.departure, plan=first.plan)]
         self.assertEqual(main.main(), 0)
@@ -620,7 +681,7 @@ class DeliveryOrderTests(unittest.TestCase):
     def pending_third_after_skipped_first_and_sent_second(self):
         first, second = self.trip_candidates()
         dedup.mark_skipped_deliveries([first], settings={})
-        dedup.mark_successful_deliveries([second], settings={})
+        dedup.mark_successful_deliveries([second], settings={}, outfit_keys={second.dedup_key})
         stage = PrepStage("가짜 확인", second.alert_time + timedelta(seconds=30))
         plan = replace(second.plan, stages=(*second.plan.stages, stage))
         third = ScheduledAlert("prep", stage.alert_time, plan, stage_id=stage.stage_id,
@@ -690,10 +751,10 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertIn("morning=sent", self.out.getvalue())
 
     def test_morning_record_failure_still_compacts_and_sends_prep(self):
-        def save_except_morning(alerts, settings):
+        def save_except_morning(alerts, settings, **kwargs):
             if alerts[0].dedup_key == self.day_key:
                 raise OSError("fake")
-            self.save(alerts, settings)
+            self.save(alerts, settings, **kwargs)
 
         self.morning.return_value = True
         self.record.side_effect = save_except_morning
@@ -712,10 +773,10 @@ class DeliveryOrderTests(unittest.TestCase):
             return [replace(d, outfit_attached=d.dedup_key == self.prep.dedup_key)
                     for d in self.fake_send(alerts, **kwargs)]
 
-        def save_except_day(alerts, settings):
+        def save_except_day(alerts, settings, **kwargs):
             if alerts[0].dedup_key == self.day_key:
                 raise OSError("fake")
-            self.save(alerts, settings)
+            self.save(alerts, settings, **kwargs)
 
         self.send.side_effect = attach
         self.record.side_effect = save_except_day
@@ -745,7 +806,9 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.send.call_args_list],
                          [[self.departure], [self.prep]])
         self.assertEqual(main.main(), 0)
-        self.assertEqual(self.send.call_count, 2)
+        followup = main._day_candidate("brief:first-outfit", main.datetime.now())
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, self.prep.dedup_key,
+                                                followup.dedup_key])
         self.assertEqual(self.stored()[key], seen[0][key])
 
     def test_outfit_timeout_does_not_resend_departure(self):
@@ -764,8 +827,8 @@ class DeliveryOrderTests(unittest.TestCase):
         self.prepare.side_effect = self.extras
         self.assertEqual(main.main(), 1)
         self.assertEqual([c.args[0] for c in self.record.call_args_list],
-                         [[self.update], [self.prep]])
-        self.assertEqual(set(self.stored()), {short_id(a.dedup_key) for a in [self.update, self.prep]})
+                         [[self.update], [self.prep], [main._day_candidate("brief:day", main.datetime.now())]])
+        self.assertEqual(set(self.stored()), {short_id(a.dedup_key) for a in [self.update, self.prep]} | {short_id(self.day_key)})
         self.assertIn("Due alerts: 3", self.out.getvalue())
         self.assertIn("Notifications attempted: 3", self.out.getvalue())
         self.assertIn("delivery failed: channel=discord", self.err.getvalue())
@@ -793,7 +856,7 @@ class DeliveryOrderTests(unittest.TestCase):
                 if name == "morning":
                     expected.append(self.day_key)
                 self.assertEqual(self.send.call_count, int(bool(expected)))
-                self.assertEqual(self.record.call_count, int(bool(expected)))
+                self.assertEqual(self.record.call_count, int(bool(expected)) + int(name == "prep"))
                 if expected:
                     self.assertEqual([a.dedup_key for a in self.send.call_args.args[0]], expected)
                 if name in ("prep", "trip", "morning"):

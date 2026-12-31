@@ -43,6 +43,7 @@ def mark_successful_deliveries(
     delivered_decisions: Iterable[object],
     settings: dict[str, Any],
     now: datetime | None = None,
+    *, outfit_keys: set[str] | None = None,
 ) -> None:
     """Persist successful notification records for future dedup checks."""
     current_time = _ensure_kst(now or _current_time_kst())
@@ -52,6 +53,9 @@ def mark_successful_deliveries(
         sent_alerts[_get_dedup_key(decision)] = _build_record(
             decision,
             status="sent",
+            outfit_attached=(
+                outfit_keys is not None and getattr(decision, "dedup_key", None) in outfit_keys
+            ),
             recorded_at=current_time,
         )
 
@@ -162,9 +166,21 @@ def get_record_statuses(
     items: Iterable[object], now: datetime | None = None,
 ) -> list[str | None]:
     """Return active statuses in input order using one read of the dedup file."""
+    return [status for status, _ in get_delivery_records(items, now)]
+
+
+def get_delivery_records(
+    items: Iterable[object], now: datetime | None = None,
+) -> list[tuple[str | None, bool | None]]:
+    """Read active statuses and attachment flags together. None means unknown."""
     current_time = _ensure_kst(now or _current_time_kst())
     active = _prune_expired_records(_load_sent_alerts(), current_time)
-    return [active.get(_get_dedup_key(item), {}).get("status") for item in items]
+    results = []
+    for item in items:
+        record = active.get(_get_dedup_key(item), {})
+        attached = record.get("outfit_attached")
+        results.append((record.get("status"), attached if isinstance(attached, bool) else None))
+    return results
 
 
 def get_sent_departure_time(
@@ -186,12 +202,16 @@ def get_sent_departure_time(
         return None
 
 
-def _build_record(item: object, status: str, recorded_at: datetime) -> dict[str, Any]:
-    record = {
+def _build_record(
+    item: object, status: str, recorded_at: datetime, *, outfit_attached: bool = False,
+) -> dict[str, Any]:
+    record: dict[str, Any] = {
         "status": status,
         "sent_at": recorded_at.isoformat(),
         "event_start": _get_event_start(item).isoformat(),
     }
+    if status == "sent" and getattr(item, "alert_type", None) == "prep":
+        record["outfit_attached"] = outfit_attached
     if getattr(item, "alert_type", None) == "departure":
         departure = getattr(getattr(item, "plan", None), "departure_time", None)
         if isinstance(departure, datetime):

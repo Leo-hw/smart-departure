@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from core.calendar_service import CalendarEvent
 from core.dedup import (
     filter_pending_decisions,
+    get_delivery_records,
     get_record_statuses,
     get_sent_departure_time,
     mark_skipped_deliveries,
@@ -60,6 +61,27 @@ class DedupTests(unittest.TestCase):
             self.assertEqual(get_record_statuses(items, self.now), ["sent", "skipped", None])
             expired = plan.event_start + timedelta(minutes=60, seconds=1)
             self.assertEqual(get_record_statuses(items, expired), [None, None, None])
+
+    def test_prep_attachment_round_trip(self):
+        items = [ScheduledAlert("prep", self.now, self._plan(), stage_id=str(i)) for i in range(2)]
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries(items, {}, self.now, outfit_keys={items[0].dedup_key})
+            self.assertEqual(get_delivery_records(items, self.now), [("sent", True), ("sent", False)])
+
+    def test_legacy_and_plain_prep_remain_distinct_until_expiry(self):
+        plan = self._plan()
+        items = [ScheduledAlert("prep", self.now, plan, stage_id=str(i)) for i in range(4)]
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries(items[:2], {}, self.now)
+            records = json.loads(self.sent_alerts_path.read_text())
+            del records[short_id(items[0].dedup_key)]["outfit_attached"]
+            self.sent_alerts_path.write_text(json.dumps(records))
+            mark_skipped_deliveries(items[2:3], {}, self.now)
+            self.assertEqual(get_delivery_records(items, self.now),
+                             [("sent", None), ("sent", False), ("skipped", None), (None, None)])
+            self.assertEqual(filter_pending_decisions(items, {}, self.now), (items[3:], items[:3]))
+            expired = plan.event_start + timedelta(minutes=61)
+            self.assertEqual(get_delivery_records(items, expired), [(None, None)] * 4)
 
     def test_mixed_records_survive_datetime_overflow(self):
         plan = self._plan()
@@ -554,13 +576,15 @@ class DedupTests(unittest.TestCase):
         for secret in ("event-1", plan.summary, plan.location):
             self.assertNotIn(secret, raw)
 
-    def test_prep_and_plaintext_records_unchanged(self):
+    def test_only_prep_records_gain_attachment_flag(self):
         plan = self._plan()
         prep = ScheduledAlert("prep", plan.departure_time, plan, stage_id="s", stage_label="s")
         update = ScheduledAlert("departure_update", plan.departure_time, plan)
         records = self._records_after([prep, update, self.decision])
         self.assertEqual(len(records), 3)
-        for record in records.values():
+        prep_record = records.pop(short_id(prep.dedup_key))
+        self.assertIs(prep_record.pop("outfit_attached"), False)
+        for record in [prep_record, *records.values()]:
             self.assertEqual(set(record), {"status", "sent_at", "event_start"})
 
 
