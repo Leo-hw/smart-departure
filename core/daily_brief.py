@@ -210,6 +210,21 @@ def packing_is_due(now: datetime, settings: dict[str, Any]) -> bool:
     return start <= now < start + timedelta(minutes=45)
 
 
+def trip_brief_key(trip: TripEvent, mode: str, today: date) -> str:
+    identity, start = trip.instance_key
+    kind = "datetime" if isinstance(start, datetime) else "date"
+    token = json.dumps([identity, kind, start.isoformat()], separators=(",", ":"))
+    if mode == "packing":
+        return f"brief:trip-pack:v2:{token}"
+    return f"brief:trip-day:v2:{token}:{today.isoformat()}"
+
+
+def legacy_trip_brief_key(trip: TripEvent, mode: str, today: date) -> str:
+    if mode == "packing":
+        return f"brief:trip-pack:{trip.event_id}"
+    return f"brief:trip-day:{trip.event_id}:{today.isoformat()}"
+
+
 def due_trip_briefs(
     now: datetime, trips: Iterable[TripEvent], settings: dict[str, Any]
 ) -> list[tuple[TripEvent, str, str, datetime]]:
@@ -221,10 +236,12 @@ def due_trip_briefs(
     due = []
     for trip in sorted(trips, key=lambda event: (event.start_date, event.event_id)):
         if packing_due and trip.start_date == tomorrow:
-            due.append((trip, "packing", f"brief:trip-pack:{trip.event_id}", expiry_anchor))
+            mode = "packing"
         elif morning_due and trip.start_date <= today <= trip.end_date:
-            key = f"brief:trip-day:{trip.event_id}:{today.isoformat()}"
-            due.append((trip, "daily", key, expiry_anchor))
+            mode = "daily"
+        else:
+            continue
+        due.append((trip, mode, trip_brief_key(trip, mode, today), expiry_anchor))
     return due
 
 

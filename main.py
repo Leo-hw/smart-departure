@@ -15,6 +15,7 @@ from core.daily_brief import (
     call_day_brief,
     day_request,
     due_trip_briefs,
+    legacy_trip_brief_key,
     events_with_next_day_alerts,
     first_outing,
     first_outing_outfit_instances,
@@ -102,12 +103,29 @@ def _trip_brief(
 
         trips = [event for event in candidates if is_trip(event, settings)]
         trip_today = any(trip.start_date <= now.date() <= trip.end_date for trip in trips)
-        for trip, mode, key, event_start in due_trip_briefs(now, trips, settings):
-            candidate = PlainTextAlert(
-                event_id=key, dedup_key=key, event_start=event_start, text=""
-            )
-            pending_briefs, _ = filter_pending_decisions([candidate], settings=settings)
-            if not pending_briefs:
+        due = due_trip_briefs(now, trips, settings)
+        if not due:
+            return trip_today, None
+
+        # Give each old record one stable owner, independent of delivery order.
+        owners = {}
+        for trip, mode, key, _ in due:
+            legacy = legacy_trip_brief_key(trip, mode, now.date())
+            identity, start = trip.instance_key
+            rank = (start.isoformat(), identity, key)
+            owners[legacy] = min(owners.get(legacy, rank), rank)
+
+        candidates = []
+        for trip, mode, key, event_start in due:
+            legacy = legacy_trip_brief_key(trip, mode, now.date())
+            candidates.append(PlainTextAlert(
+                event_id=key, dedup_key=key, event_start=event_start, text="",
+                legacy_dedup_key=legacy if owners[legacy][2] == key else None,
+            ))
+        pending_briefs, _ = filter_pending_decisions(candidates, settings=settings)
+        pending_keys = {brief.dedup_key for brief in pending_briefs}
+        for (trip, mode, key, _), candidate in zip(due, candidates):
+            if key not in pending_keys:
                 continue
             text, summary, reason = call_day_brief(trip_request(trip, settings, mode, now.date()))
             if reason:

@@ -12,7 +12,9 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from core.calendar_service import CalendarEvent
+from core.calendar_service import CalendarEvent, TripEvent
+from core.daily_brief import legacy_trip_brief_key, trip_brief_key
+from core.notifier import PlainTextAlert
 from core.dedup import (
     filter_pending_decisions,
     get_delivery_records,
@@ -51,6 +53,53 @@ class DedupTests(unittest.TestCase):
             is_estimated=False,
             provider="google",
         )
+
+    def trip_alert(self, uid_hash="uid:fixture"):
+        day = self.now.date()
+        trip = TripEvent("Fixture Trip", "Fixture Place", day, day, "fake-id", True, uid_hash)
+        key = trip_brief_key(trip, "daily", day)
+        return PlainTextAlert(key, key, self.now + timedelta(hours=1), "",
+                              legacy_trip_brief_key(trip, "daily", day))
+
+    def test_trip_legacy_record_migrates_once(self):
+        alert = self.trip_alert()
+        for key in (alert.legacy_dedup_key, short_id(alert.legacy_dedup_key)):
+            with self.subTest(key=key), patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+                record = {"status": "sent", "event_start": self.now.isoformat()}
+                self.sent_alerts_path.write_text(json.dumps({key: record}))
+                for _ in range(2):
+                    self.assertEqual(filter_pending_decisions([alert], self.settings, self.now),
+                                     ([], [alert]))
+                saved = json.loads(self.sent_alerts_path.read_text())
+                self.assertEqual(saved, {short_id(alert.dedup_key): dict(record, identity_version=1)})
+
+    def test_trip_expired_legacy_record_allows_delivery(self):
+        alert = self.trip_alert()
+        expired = self.now - timedelta(minutes=61)
+        record = {"status": "sent", "event_start": expired.isoformat()}
+        self.sent_alerts_path.write_text(json.dumps({alert.legacy_dedup_key: record}))
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            self.assertEqual(filter_pending_decisions([alert], self.settings, self.now),
+                             ([alert], []))
+
+    def test_trip_uidless_new_record_does_not_block_other_uid(self):
+        no_uid, other = self.trip_alert(None), self.trip_alert()
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            mark_successful_deliveries([no_uid], self.settings, self.now)
+            self.assertEqual(filter_pending_decisions([no_uid, other], self.settings, self.now),
+                             ([other], [no_uid]))
+            self.assertNotIn("fake-id", self.sent_alerts_path.read_text())
+
+    def test_trip_migration_preserves_record_and_privacy(self):
+        alert = self.trip_alert()
+        record = {"status": "sent", "sent_at": (self.now - timedelta(minutes=5)).isoformat(),
+                  "event_start": self.now.isoformat()}
+        old = dict(record, event_id="fake-id", summary="Fixture Trip", location="Fixture Place")
+        self.sent_alerts_path.write_text(json.dumps({alert.legacy_dedup_key: old}))
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            filter_pending_decisions([alert], self.settings, self.now)
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text()),
+                         {short_id(alert.dedup_key): dict(record, identity_version=1)})
 
     def test_record_status_returns_sent_skipped_or_none(self):
         plan = self._plan()

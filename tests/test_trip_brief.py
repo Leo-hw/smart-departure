@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 import main as entrypoint
 from core.calendar_service import CalendarEvent, TripEvent, _normalize_trip_candidate, get_trip_candidates
-from core.daily_brief import KST, call_day_brief, due_trip_briefs, is_trip, trip_request
+from core.daily_brief import KST, call_day_brief, due_trip_briefs, is_trip, trip_brief_key, trip_request
 from core.notifier import NotificationDelivery, format_scheduled_alert_message
 from core.scheduler import ScheduledAlert
 from tests.test_calendar_service import _FakeService
@@ -187,13 +188,44 @@ class TripBriefTests(unittest.TestCase):
             {**packing, "mode": "daily", "date": "2026-12-05"},
         )
 
+    def trip_keys(self, trip):
+        return tuple(trip_brief_key(trip, mode, START) for mode in ("packing", "daily"))
+
+    def test_trip_keys_distinguish_same_id_different_uid(self):
+        for a, b in zip(self.trip_keys(replace(TRIP, uid_hash="uid:a")),
+                        self.trip_keys(replace(TRIP, uid_hash="uid:b"))):
+            self.assertNotEqual(a, b)
+
+    def test_trip_keys_match_calendar_copies(self):
+        trip = replace(TRIP, uid_hash="uid:a")
+        self.assertEqual(self.trip_keys(trip), self.trip_keys(replace(trip, event_id="copy")))
+
+    def check_starts(self, trip):
+        timed = replace(trip, all_day=False, start_time=MORNING.replace(hour=0))
+        variants = [trip, replace(trip, start_date=END), timed, replace(timed, start_time=MORNING)]
+        for keys in zip(*(self.trip_keys(item) for item in variants)):
+            self.assertEqual(len(set(keys)), len(variants))
+
+    def test_trip_keys_distinguish_repeated_instances(self):
+        self.check_starts(replace(TRIP, uid_hash="uid:a"))
+
+    def test_trip_keys_without_uid_include_start(self):
+        self.check_starts(TRIP)
+
+    def test_trip_keys_follow_delivery_date(self):
+        self.assertEqual(self.trip_keys(TRIP), self.trip_keys(TRIP))
+        packing, daily = self.trip_keys(TRIP)
+        self.assertEqual(packing, trip_brief_key(TRIP, "packing", END))
+        self.assertNotEqual(daily, trip_brief_key(TRIP, "daily", END))
+
     def test_due_trip_briefs_packing_window_and_daily_range(self):
+        token = '["fake-trip","date","2026-12-05"]'
         for now, mode, key in (
-            (EVENING, "packing", "brief:trip-pack:fake-trip"),
+            (EVENING, "packing", f"brief:trip-pack:v2:{token}"),
             (EVENING + timedelta(minutes=45), None, None),
             (EVENING + timedelta(minutes=50), None, None),
-            (MORNING.replace(minute=10), "daily", "brief:trip-day:fake-trip:2026-12-05"),
-            (MORNING.replace(day=7, minute=10), "daily", "brief:trip-day:fake-trip:2026-12-07"),
+            (MORNING.replace(minute=10), "daily", f"brief:trip-day:v2:{token}:2026-12-05"),
+            (MORNING.replace(day=7, minute=10), "daily", f"brief:trip-day:v2:{token}:2026-12-07"),
             (MORNING.replace(day=8), None, None),
         ):
             with self.subTest(now=now):
@@ -245,7 +277,8 @@ class TripBriefTests(unittest.TestCase):
                 self.assertEqual([mode for _, mode, _, _ in due], expected)
 
     def run_main(self, now, *, trips=(TRIP,), prep=None, mode="ok", command=COMMAND,
-                 request_error=None, runs=3):
+                 request_error=None, runs=3, initial_records=None, trips_by_run=None,
+                 counts=None):
         sent = []
         output = io.StringIO()
 
@@ -264,7 +297,10 @@ class TripBriefTests(unittest.TestCase):
                 "OUTFIT_BRIEF_CMD": command, "OUTFIT_BRIEF_CWD": str(entrypoint.BASE_DIR),
                 "FAKE_BRIEF_MODE": mode,
             }))
-            stack.enter_context(patch("core.dedup.SENT_ALERTS_PATH", Path(tempdir) / "sent.json"))
+            path = Path(tempdir) / "sent.json"
+            if initial_records is not None:
+                path.write_text(json.dumps(initial_records))
+            stack.enter_context(patch("core.dedup.SENT_ALERTS_PATH", path))
             dedup_clock = stack.enter_context(patch("core.dedup._current_time_kst"))
             stack.enter_context(patch("core.notifier._send_channel", side_effect=fake_send))
             entrypoint_patches = {
@@ -290,10 +326,14 @@ class TripBriefTests(unittest.TestCase):
             }
             for start in (now,) if isinstance(now, datetime) else now:
                 for run in range(runs):
+                    if trips_by_run is not None:
+                        mocked["get_trip_candidates"].return_value = trips_by_run[run]
                     instant = start + timedelta(minutes=run * 5)
                     mocked["datetime"].now.return_value = instant
                     dedup_clock.return_value = instant
                     self.assertEqual(entrypoint.main(), 0)
+                    if counts is not None:
+                        counts.append((len(sent), mocked["call_day_brief"].call_count))
 
         requests = [call.args[0] for call in mocked["call_day_brief"].call_args_list]
         return sent, requests, output.getvalue(), mocked["get_trip_candidates"].call_count
@@ -329,6 +369,38 @@ class TripBriefTests(unittest.TestCase):
         self.assertEqual(len(contexts), 1)
         self.assertEqual(list(contexts[0]), ["brief:day:2026-12-05"])
         self.assertEqual(contexts[0]["brief:day:2026-12-05"]["feels_max"], 15)
+
+    def test_main_colliding_trips_send_once_each(self):
+        trips = [replace(TRIP, uid_hash="uid:b", location="Fixture B"),
+                 replace(TRIP, uid_hash="uid:a", location="Fixture A")]
+        for now, mode in ((EVENING, "packing"), (MORNING, "daily")):
+            counts = []
+            sent, requests, _, _ = self.run_main(now, trips=trips, counts=counts)
+            self.assertEqual(counts, [(1, 1), (2, 2), (2, 2)])
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(requests, [trip_request(t, self.settings, mode, now.date())
+                                        for t in trips])
+
+    def test_main_trip_copy_order_does_not_resend(self):
+        trip = replace(TRIP, uid_hash="uid:a")
+        copy = replace(trip, event_id="fake-copy")
+        for now, mode in ((EVENING, "packing"), (MORNING, "daily")):
+            sent, requests, _, _ = self.run_main(now, trips_by_run=[[trip], [copy], [trip]])
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(requests, [trip_request(trip, self.settings, mode, now.date())])
+
+    def test_main_legacy_collision_claim_is_order_independent(self):
+        first = replace(TRIP, uid_hash="uid:a", location="Fixture A")
+        second = replace(TRIP, uid_hash="uid:b", location="Fixture B")
+        for now, mode, legacy in (
+            (EVENING, "packing", "brief:trip-pack:fake-trip"),
+            (MORNING, "daily", "brief:trip-day:fake-trip:2026-12-05"),
+        ):
+            records = {legacy: {"status": "sent", "event_start": now.isoformat()}}
+            for trips in ([first, second], [second, first]):
+                sent, requests, _, _ = self.run_main(now, trips=trips, initial_records=records)
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(requests, [trip_request(second, self.settings, mode, now.date())])
 
     def test_main_packing_sent_once_across_runs(self):
         sent, requests, _, _ = self.run_main(EVENING)

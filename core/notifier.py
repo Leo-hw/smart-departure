@@ -61,6 +61,7 @@ class PlainTextAlert:
     dedup_key: str
     event_start: datetime
     text: str
+    legacy_dedup_key: str | None = None
 
 
 def send_notifications(
