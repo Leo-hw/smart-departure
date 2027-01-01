@@ -485,7 +485,7 @@ def _load_schedule_snapshot() -> dict[str, Any]:
             payload = json.load(handle)
     except FileNotFoundError:
         return {}
-    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError, OSError):
+    except (ValueError, RecursionError, OSError):
         return {}
     return payload if isinstance(payload, dict) else {}
 

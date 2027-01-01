@@ -19,6 +19,7 @@ from core.departure_engine import DepartureDecision
 from core.route_guide import RouteGuide, RouteSegment
 from core.privacy import short_id
 from core.scheduler import (
+    _load_schedule_snapshot,
     get_departure_update_candidates,
     PrepStage,
     SchedulePlan,
@@ -716,6 +717,47 @@ class SchedulerTests(unittest.TestCase):
                     self.assertEqual(plans, [plan])
                     snapshot = json.loads(schedule_path.read_text(encoding="utf-8"))
                     self.assertEqual(snapshot["version"], 3)
+
+    def test_load_or_build_daily_schedule_rebuilds_oversized_integer_snapshot(self):
+        oversized = b'{"plans":[{"travel_minutes":' + b"9" * 4301 + b'}]}'
+        limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+        if 0 < limit < 4301:
+            with self.assertRaises(ValueError) as error:
+                json.loads(oversized)
+            self.assertNotIsInstance(error.exception, json.JSONDecodeError)
+            load_context = contextlib.nullcontext()
+        else:
+            json.loads(oversized)
+            load_context = patch("core.scheduler.json.load", side_effect=ValueError)
+
+        plan = self._make_plan()
+        with tempfile.TemporaryDirectory() as tempdir:
+            schedule_path = Path(tempdir) / "schedule_today.json"
+            for ttl in (10, 0):
+                settings = {
+                    **self.settings,
+                    "schedule": {**self.settings["schedule"], "snapshot_ttl_minutes": ttl},
+                }
+                with self.subTest(ttl=ttl):
+                    schedule_path.write_bytes(oversized)
+
+                    with load_context, patch("core.scheduler.SCHEDULE_TODAY_PATH", schedule_path), patch(
+                        "core.scheduler.build_daily_plans", return_value=[plan]
+                    ) as mock_build:
+                        self.assertEqual(_load_schedule_snapshot(), {})
+                        plans = load_or_build_daily_schedule(settings, now=self.now)
+
+                    mock_build.assert_called_once_with(settings, now=self.now, prior_plans=[])
+                    self.assertEqual(plans, [plan])
+                    snapshot = json.loads(schedule_path.read_text(encoding="utf-8"))
+                    self.assertEqual(snapshot["version"], 3)
+                    self.assertEqual(snapshot["date"], self.now.date().isoformat())
+                    self.assertEqual(snapshot["built_at"], self.now.isoformat())
+                    self.assertEqual(len(snapshot["plans"]), 1)
+                    saved_plan = snapshot["plans"][0]
+                    self.assertEqual(saved_plan["event_id"], plan.event_id)
+                    self.assertEqual(saved_plan["departure_time"], plan.departure_time.isoformat())
+                    self.assertEqual(saved_plan["stages"][-1]["label"], "출발")
 
     def test_load_or_build_daily_schedule_reuses_fresh_empty_snapshot(self):
         settings = {
