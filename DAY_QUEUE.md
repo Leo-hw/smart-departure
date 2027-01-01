@@ -5,7 +5,6 @@
 > 형식은 NIGHT_QUEUE.md와 같다: `- <ID>: <범위>`
 
 <!-- DAY:START -->
-- T-086
 - T-087
 - T-088
 <!-- DAY:END -->
