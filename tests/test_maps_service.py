@@ -508,6 +508,40 @@ class MapsServiceTests(unittest.TestCase):
                     self.assertIsNone(result.route_guide)
                     self.assertEqual(result.provider, provider)
 
+    _OVERSIZED_CACHE = b'{"entry":{"duration_minutes":' + b"9" * 4301 + b'}}'
+
+    def test_oversized_integer_cache_falls_back_to_estimate(self):
+        with self.assertRaises(ValueError) as raised:
+            json.loads(self._OVERSIZED_CACHE)
+        self.assertNotIsInstance(raised.exception, json.JSONDecodeError)
+
+        origin = "Test Origin"
+        destination = "Test Destination"
+        environment = {
+            "GOOGLE_MAPS_API_KEY": "test-key",
+            "KAKAO_REST_API_KEY": "test-key",
+        }
+
+        with self._patch_context(), patch.dict(
+            "os.environ", environment, clear=True
+        ), patch.object(
+            maps_service.urllib.request,
+            "urlopen",
+            side_effect=maps_service.urllib.error.URLError("network down"),
+        ):
+            self.cache_path.write_bytes(self._OVERSIZED_CACHE)
+            self.assertEqual(maps_service._load_cache(), {})
+
+            for mode, provider in (("transit", "google"), ("driving", "kakao")):
+                with self.subTest(mode=mode):
+                    result = maps_service.get_travel_time(origin, destination, mode)
+
+                    self.assertEqual(result.duration_minutes, 30)
+                    self.assertIs(result.is_estimated, True)
+                    self.assertEqual(result.source, "estimate")
+                    self.assertIsNone(result.route_guide)
+                    self.assertEqual(result.provider, provider)
+
     def test_cache_timestamp_validity_boundaries(self):
         route = ("Test Origin", "Test Destination", "transit")
         key = maps_service._cache_key(*route)
@@ -632,6 +666,24 @@ class MapsServiceTests(unittest.TestCase):
 
     def test_invalid_utf8_cache_is_replaced_after_successful_lookup(self):
         self.cache_path.write_bytes(self._BROKEN_CACHE)
+        response = self._routes_response({"routes": [{"duration": "1800s"}]})
+
+        with self._patch_context(), patch.dict(
+            "os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=True
+        ), patch.object(maps_service.urllib.request, "urlopen", return_value=response):
+            result = maps_service.get_travel_time(
+                "Test Origin", "Test Destination", "transit"
+            )
+
+        self.assertEqual(result.duration_minutes, 30)
+        self.assertIs(result.is_estimated, False)
+        self.assertEqual(result.source, "api")
+        cache_data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        key = maps_service._cache_key("Test Origin", "Test Destination", "transit")
+        self.assertEqual(cache_data[key]["duration_minutes"], 30)
+
+    def test_oversized_integer_cache_is_replaced_after_successful_lookup(self):
+        self.cache_path.write_bytes(self._OVERSIZED_CACHE)
         response = self._routes_response({"routes": [{"duration": "1800s"}]})
 
         with self._patch_context(), patch.dict(
