@@ -15,6 +15,7 @@ from core.daily_brief import (
     call_day_brief,
     day_request,
     due_trip_briefs,
+    events_with_next_day_alerts,
     first_outing,
     first_outing_outfit_instances,
     is_trip,
@@ -322,10 +323,15 @@ def main() -> int:
                     )
                     if followup and not morning_planned:
                         try:
-                            outing = first_outing(sorted(day_events, key=lambda e: e.start_time))
+                            followup_events = events_with_next_day_alerts(
+                                day_events, active_departures, now.date()
+                            )
+                            outing = first_outing(followup_events)
                             if outing and outing.instance_key in eligible and now < outing.start_time:
                                 text, summary, reason = call_day_brief(
-                                    day_request(now.date(), day_events, plans, settings, include_commute=True)
+                                    day_request(
+                                        now.date(), followup_events, plans, settings, include_commute=True
+                                    )
                                 )
                                 if reason:
                                     outfit_skips.append(reason)

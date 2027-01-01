@@ -511,6 +511,89 @@ class DeliveryOrderTests(unittest.TestCase):
         self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key, key])
         self.assertEqual(self.stored()[short_id(self.day_key)]["status"], "sent")
 
+    def previous_night_departure(self):
+        departure = self.departure.alert_time.replace(hour=23, minute=30)
+        now = departure + timedelta(minutes=5)
+        self.set_clock(now)
+        stage = PrepStage("옷 입기", departure - timedelta(minutes=45))
+        start = departure + timedelta(minutes=50)
+        plan = replace(self.departure.plan, departure_time=departure, travel_minutes=50,
+                       stages=(stage,), prep_alert_time=stage.alert_time,
+                       event_start=start, event_end=start + timedelta(hours=1))
+        main.load_or_build_daily_schedule.return_value = [plan]
+        candidates = scheduler.get_alert_candidates([plan], main.load_settings.return_value, now=now)
+        self.assertEqual([a.alert_type for a in candidates], ["departure"])
+        self.departure = candidates[0]
+        self.candidates.return_value = candidates
+        main.get_day_events.side_effect = None
+        main.get_day_events.return_value = []
+        return main._day_candidate("brief:first-outfit", now).dedup_key
+
+    def test_previous_night_expired_prep_followup_sent_once(self):
+        key = self.previous_night_departure()
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+        self.assertEqual(self.stored()[short_id(key)]["status"], "sent")
+        main.get_day_events.assert_called_once_with(self.departure.alert_time.date())
+
+    def test_previous_night_plain_prep_gets_followup(self):
+        key = self.previous_night_departure()
+        prep = self.prep_stage(0)
+        dedup.mark_successful_deliveries([prep], {}, outfit_keys=set())
+        self.assertIs(self.stored()[short_id(prep.dedup_key)]["outfit_attached"], False)
+        plan = self.departure.plan
+        later = plan.event_start + timedelta(hours=8)
+        main.load_or_build_daily_schedule.return_value.append(
+            replace(plan, event_start=later, event_end=later + timedelta(hours=1),
+                    departure_time=later - timedelta(minutes=50), stages=(), prep_alert_time=None))
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key])
+        day, events = main.day_request.call_args.args[:2]
+        self.assertEqual(day, plan.departure_time.date())
+        self.assertEqual(events, [CalendarEvent(plan.summary, plan.location, plan.event_start,
+                                                plan.event_id, end_time=plan.event_end)])
+        self.assertEqual(main.get_day_events.return_value, [])
+
+    def test_previous_night_followup_blocked_when_received_or_trip(self):
+        self.previous_night_departure()
+        self.trip_lookup.side_effect = None
+        for case in ("attached", "day", "in_trip", "trip_today"):
+            with self.subTest(case=case):
+                self.path.unlink(missing_ok=True)
+                self.send.reset_mock()
+                self.in_trip.return_value = case == "in_trip"
+                self.trip_lookup.return_value = (case == "trip_today", None)
+                if case == "attached":
+                    prep = self.prep_stage(0)
+                    dedup.mark_successful_deliveries([prep], {}, outfit_keys={prep.dedup_key})
+                elif case == "day":
+                    day = main._day_candidate("brief:day", main.datetime.now())
+                    dedup.mark_successful_deliveries([day], {})
+                self.assertEqual(main.main(), 0)
+                self.assertEqual(self.delivery_keys(), [self.departure.dedup_key])
+                main.call_day_brief.assert_not_called()
+
+    def test_previous_night_second_outing_gets_no_followup(self):
+        self.previous_night_departure()
+        earlier = self.departure.alert_time - timedelta(hours=5)
+        main.get_day_events.return_value = [CalendarEvent("fake", "fake", earlier, "fake-earlier")]
+        self.assertEqual(main.main(), 0)
+        main.get_day_events.assert_called_once()
+        main.call_day_brief.assert_not_called()
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key])
+
+    def test_previous_night_followup_retries_without_departure_resend(self):
+        key = self.previous_night_departure()
+        self.failed.add(key)
+        self.assertEqual(main.main(), 1)
+        self.assertNotIn(short_id(key), self.stored())
+        self.failed.clear()
+        self.set_clock(self.departure.alert_time + timedelta(minutes=10))
+        self.assertEqual(main.main(), 0)
+        self.assertEqual(self.delivery_keys(), [self.departure.dedup_key, key, key])
+        self.assertEqual(self.stored()[short_id(key)]["status"], "sent")
+
     def test_first_outfit_followup_sent_once(self):
         self.sealed_departure()
         self.assertEqual(main.main(), 0)

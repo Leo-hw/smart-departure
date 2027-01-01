@@ -267,6 +267,30 @@ def first_outing_outfit_instances(
     }
 
 
+def event_from_alert(alert: ScheduledAlert) -> CalendarEvent:
+    return CalendarEvent(
+        summary=alert.plan.summary,
+        location=alert.plan.location,
+        start_time=alert.plan.event_start,
+        event_id=alert.event_id,
+        end_time=alert.plan.event_end,
+    )
+
+
+def events_with_next_day_alerts(
+    events: Iterable[CalendarEvent],
+    alerts: Iterable[ScheduledAlert],
+    day: date,
+) -> list[CalendarEvent]:
+    """Include missing next-day instances only from the selected alerts."""
+    by_instance = {event.instance_key: event for event in events}
+    tomorrow = day + timedelta(days=1)
+    for alert in alerts:
+        if alert.plan.instance_key not in by_instance and _plan_start_date(alert.plan) == tomorrow:
+            by_instance[alert.plan.instance_key] = event_from_alert(alert)
+    return sorted(by_instance.values(), key=lambda event: event.start_time)
+
+
 def prepare_alert_extras(
     alerts: Iterable[ScheduledAlert],
     events: Iterable[CalendarEvent],
@@ -286,21 +310,8 @@ def prepare_alert_extras(
     if not pending:
         return {}, []
 
-    def event_from_alert(alert: ScheduledAlert) -> CalendarEvent:
-        return CalendarEvent(
-            summary=alert.plan.summary,
-            location=alert.plan.location,
-            start_time=alert.plan.event_start,
-            event_id=alert.event_id,
-            end_time=alert.plan.event_end,
-        )
-
-    by_instance = {event.instance_key: event for event in events}
-    tomorrow = day + timedelta(days=1)
-    for alert in pending:
-        if alert.plan.instance_key not in by_instance and _plan_start_date(alert.plan) == tomorrow:
-            by_instance[alert.plan.instance_key] = event_from_alert(alert)
-    ordered_events = sorted(by_instance.values(), key=lambda event: event.start_time)
+    ordered_events = events_with_next_day_alerts(events, pending, day)
+    by_instance = {event.instance_key: event for event in ordered_events}
     all_plans = list(plans)
     outing = first_outing(ordered_events)
     if outing is None:
