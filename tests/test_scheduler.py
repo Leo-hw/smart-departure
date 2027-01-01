@@ -1077,6 +1077,78 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(dawn_departure, datetime(2027, 1, 1, 2, 20, tzinfo=KST))
         self.assertEqual((dawn_departure - timedelta(minutes=60)).hour, 1)
 
+    @contextlib.contextmanager
+    def _midnight_transit_snapshot(self, minutes_before=5):
+        midnight = datetime(2027, 1, 1, tzinfo=KST)
+        event = CalendarEvent("Test", "A", midnight + timedelta(hours=1), "test-transit")
+        self.settings["prep_profiles"] = {
+            "casual": {"stages": [{"label": "Test prep", "minutes_before_departure": 10}]}
+        }
+        with tempfile.TemporaryDirectory() as tempdir:
+            path = Path(tempdir) / "schedule_today.json"
+            with patch("core.scheduler.SCHEDULE_TODAY_PATH", path), patch(
+                "core.scheduler._get_today_events", return_value=[event]
+            ) as calendar, patch("core.scheduler.build_departure_decisions") as decisions:
+                decisions.return_value = [self._decision(event, 50)]
+                now = midnight - timedelta(minutes=minutes_before)
+                first, = load_or_build_daily_schedule(self.settings, now)
+                self.assertEqual(first.trusted_travel_minutes, 50)
+                self.assertEqual(first.stages[0].alert_time, midnight - timedelta(minutes=10))
+                decisions.return_value = [self._decision(event, 40, "cache")]
+                yield midnight, event, path, calendar, decisions
+
+    def test_transit_baseline_survives_midnight_cache_fallback(self):
+        with self._midnight_transit_snapshot(10) as (midnight, event, path, _, decisions):
+            decisions.return_value = [self._decision(event, 40)]
+            prior, = load_or_build_daily_schedule(self.settings, midnight - timedelta(minutes=5))
+            self.assertEqual(prior.trusted_travel_minutes, 50)
+            self.assertEqual(prior.current_travel_minutes, 40)
+            decisions.return_value = [self._decision(event, 40, "cache")]
+            plans = load_or_build_daily_schedule(self.settings, midnight)
+            plan, = plans
+            self.assertEqual(plan.trusted_travel_minutes, 50)
+            self.assertEqual(plan.travel_minutes, 50)
+            self.assertEqual(plan.departure_time, midnight)
+            self.assertEqual(plan.travel_source, "cache")
+            self.assertTrue(plan.is_estimated)
+            self.assertIsNone(plan.current_travel_minutes)
+            alerts = get_alert_candidates(plans, self.settings, now=midnight)
+            self.assertEqual([a.alert_time for a in alerts if a.alert_type == "departure"], [midnight])
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["date"], "2027-01-01")
+            self.assertEqual(snapshot["plans"][0]["trusted_travel_minutes"], 50)
+
+    def test_midnight_destination_change_resets_transit_baseline(self):
+        with self._midnight_transit_snapshot() as (midnight, event, _, calendar, decisions):
+            changed = replace(event, location="B")
+            calendar.return_value = [changed]
+            decisions.return_value = [self._decision(changed, 40, "cache")]
+            plan, = load_or_build_daily_schedule(self.settings, midnight)
+            self.assertIsNone(plan.trusted_travel_minutes)
+            self.assertEqual(plan.travel_minutes, 40)
+            self.assertEqual(plan.departure_time, midnight + timedelta(minutes=10))
+
+    def test_previous_day_snapshot_never_reused_as_today_with_ttl(self):
+        self.settings["schedule"]["snapshot_ttl_minutes"] = 30
+        with self._midnight_transit_snapshot() as (midnight, _, path, calendar, decisions):
+            calendar.reset_mock()
+            calendar.return_value = []
+            decisions.return_value = []
+            self.assertEqual(load_or_build_daily_schedule(self.settings, midnight), [])
+            calendar.assert_called_once_with(midnight)
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["date"], "2027-01-01")
+            self.assertEqual(snapshot["plans"], [])
+
+    def test_transit_baseline_ignores_snapshot_older_than_yesterday(self):
+        with self._midnight_transit_snapshot() as (midnight, _, path, _, _):
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+            snapshot["date"] = "2026-12-30"
+            path.write_text(json.dumps(snapshot), encoding="utf-8")
+            plan, = load_or_build_daily_schedule(self.settings, midnight)
+            self.assertIsNone(plan.trusted_travel_minutes)
+            self.assertEqual(plan.travel_minutes, 40)
+
     def test_after_midnight_departure_not_resent_after_rebuild(self):
         event = self._after_midnight_event()
         sent_time = datetime(2026, 12, 31, 23, 40, tzinfo=KST)

@@ -112,17 +112,25 @@ def load_or_build_daily_schedule(
         settings.get("schedule", {}).get("snapshot_ttl_minutes", 0)
     )
     snapshot = _load_schedule_snapshot()
+    today = current_time.date()
+    yesterday = today - timedelta(days=1)
+    snapshot_date = snapshot.get("date")
     prior_plans = None
     if (
         snapshot.get("version") == SNAPSHOT_VERSION
-        and snapshot.get("date") == current_time.date().isoformat()
+        and snapshot_date in (today.isoformat(), yesterday.isoformat())
     ):
         try:
             prior_plans = _deserialize_plans(snapshot["plans"])
         except (KeyError, TypeError, ValueError, OverflowError):
             # A malformed plan invalidates the entire snapshot.
             pass
-        if (
+        if snapshot_date == yesterday.isoformat():
+            prior_plans = [
+                plan for plan in prior_plans or []
+                if plan.transport_mode == "transit" and _ensure_kst(plan.event_start).date() == today
+            ]
+        elif (
             prior_plans is not None
             and _snapshot_is_fresh(snapshot, current_time, snapshot_ttl_minutes)
             and not _has_plan_in_recheck_window(prior_plans, current_time, settings)
