@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import io
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
 import json
 import sys
 import tempfile
@@ -287,6 +287,26 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(skipped, [])
         self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), {})
 
+    def _prepare_oversized_integer_record(self):
+        oversized = b'{"fake-record":{"value":' + b"9" * 4301 + b'}}'
+        self.sent_alerts_path.write_bytes(oversized)
+        limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+        if 0 < limit < 4301:
+            with self.assertRaises(ValueError) as error:
+                json.loads(oversized)
+            self.assertNotIsInstance(error.exception, json.JSONDecodeError)
+            return nullcontext()
+        return patch("core.dedup.json.load", side_effect=ValueError)
+
+    def test_filter_pending_decisions_recovers_from_oversized_integer(self):
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            with self._prepare_oversized_integer_record():
+                pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+        self.assertEqual(pending, [self.decision])
+        self.assertEqual(skipped, [])
+        self.assertEqual(json.loads(self.sent_alerts_path.read_text(encoding="utf-8")), {})
+
     def test_filter_pending_decisions_removes_malformed_records(self):
         sent_record = {
             "status": "sent",
@@ -360,6 +380,18 @@ class DedupTests(unittest.TestCase):
         self.assertEqual(persisted[short_id("event-1")]["status"], "sent")
 
         with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
+
+        self.assertEqual(pending, [])
+        self.assertEqual(skipped, [self.decision])
+
+    def test_mark_successful_deliveries_recovers_from_oversized_integer(self):
+        with patch("core.dedup.SENT_ALERTS_PATH", self.sent_alerts_path):
+            with self._prepare_oversized_integer_record():
+                mark_successful_deliveries([self.decision], self.settings, now=self.now)
+
+            persisted = json.loads(self.sent_alerts_path.read_text(encoding="utf-8"))
+            self.assertEqual(persisted[short_id("event-1")]["status"], "sent")
             pending, skipped = filter_pending_decisions([self.decision], self.settings, now=self.now)
 
         self.assertEqual(pending, [])
