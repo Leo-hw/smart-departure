@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import unittest
@@ -259,6 +260,66 @@ class CalendarServiceTests(unittest.TestCase):
         self.assertEqual([event.event_id for event in events], ["fake-equal", "fake-earlier"])
         for event in events:
             self.assertEqual(event.end_time, event.start_time + timedelta(hours=1))
+
+    def test_trip_same_raw_id_different_uid_across_calendars(self):
+        raw = {"id": "same", "start": {"date": "2026-04-15"}}
+        service = _FakeService({
+            name: {"items": [dict(raw, iCalUID=name, summary=name)]}
+            for name in ("a", "b")
+        })
+        for order in ("a,b", "b,a"):
+            with self.subTest(order=order), self._calendar_context(order, service):
+                events = calendar_service.get_trip_candidates(date(2026, 4, 15))
+                self.assertEqual([e.summary for e in events], order.split(","))
+
+    def test_trip_calendar_copies_deduplicate_across_pages(self):
+        raw = {"iCalUID": "fake-copy", "start": {"date": "2026-04-15"}}
+        service = _PagedFakeService({
+            ("a", None): {"items": [dict(raw, id="first")], "nextPageToken": "next"},
+            ("a", "next"): {"items": [dict(raw, id="second")]},
+            ("b", None): {"items": [dict(raw, id="third")]},
+        })
+        with self._calendar_context("a,b", service):
+            events = calendar_service.get_trip_candidates(date(2026, 4, 15))
+        self.assertEqual([e.event_id for e in events], ["first"])
+        self.assertEqual(len(service.events().calls), 3)
+
+    def test_trip_same_uid_distinct_instances(self):
+        raw = {"iCalUID": "fake-series", "id": "series"}
+        items = [dict(raw, start={"date": day}) for day in ("2026-04-15", "2026-04-16")]
+        items.extend(
+            dict(raw, start={"dateTime": "2026-04-15T" + clock},
+                 end={"dateTime": "2026-04-16T12:00:00+09:00"})
+            for clock in ("00:00:00Z", "09:00:00+09:00", "10:00:00+09:00")
+        )
+        with self._calendar_context("a", _FakeService({"a": {"items": items}})):
+            events = calendar_service.get_trip_candidates(date(2026, 4, 15))
+        self.assertEqual([e.instance_key[1] for e in events], [
+            date(2026, 4, 15), date(2026, 4, 16),
+            datetime(2026, 4, 15, 9, tzinfo=calendar_service.KST),
+            datetime(2026, 4, 15, 10, tzinfo=calendar_service.KST),
+        ])
+
+    def test_trip_missing_icaluid_falls_back_to_id_and_start(self):
+        raw = {"id": "same", "start": {"date": "2026-04-15"}}
+        items = [raw, dict(raw, iCalUID=""), dict(raw, iCalUID="  "),
+                 dict(raw, start={"date": "2026-04-16"}), dict(raw, id="other")]
+        with self._calendar_context("a", _FakeService({"a": {"items": items}})):
+            events = calendar_service.get_trip_candidates(date(2026, 4, 15))
+        self.assertEqual([e.instance_key for e in events], [
+            ("same", date(2026, 4, 15)), ("same", date(2026, 4, 16)),
+            ("other", date(2026, 4, 15)),
+        ])
+
+    def test_trip_identity_preserves_raw_id_and_hides_uid(self):
+        event = calendar_service._normalize_trip_candidate({
+            "id": "raw", "iCalUID": " fake-uid ", "start": {"date": "2026-04-15"},
+        })
+        self.assertEqual(event.event_id, "raw")
+        self.assertEqual(event.instance_key, (
+            "uid:" + hashlib.sha256(b"fake-uid").hexdigest(), date(2026, 4, 15),
+        ))
+        self.assertNotIn("fake-uid", repr(event))
 
     def test_get_trip_candidates_includes_all_day_and_ongoing_events(self):
         all_day = {

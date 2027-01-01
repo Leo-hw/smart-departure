@@ -35,6 +35,24 @@ class TripBriefTests(unittest.TestCase):
             "schedule": {"alert_window_minutes": 15},
         }
 
+    def test_trip_detection_survives_calendar_id_collision_in_both_orders(self):
+        raw = {"id": "same", "start": {"date": START.isoformat()}}
+        service = _FakeService({
+            "a": {"items": [dict(raw, iCalUID="fake-a", summary="가상 일정")]},
+            "b": {"items": [dict(raw, iCalUID="fake-b", summary="가상 여행")]},
+        })
+        for order in ("a,b", "b,a"):
+            with (
+                self.subTest(order=order),
+                patch.dict(os.environ, {"GOOGLE_CALENDAR_IDS": order}),
+                patch("core.calendar_service._build_calendar_service", return_value=service),
+            ):
+                events = get_trip_candidates(START)
+                self.assertCountEqual(
+                    [(e.summary, is_trip(e, self.settings)) for e in events],
+                    [("가상 일정", False), ("가상 여행", True)],
+                )
+
     def test_all_day_with_travel_keyword_is_trip(self):
         self.assertTrue(is_trip(replace(TRIP, summary="가상 trip", location=""), self.settings))
 

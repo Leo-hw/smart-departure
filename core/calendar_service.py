@@ -66,6 +66,12 @@ class TripEvent:
     end_date: date
     event_id: str
     all_day: bool
+    uid_hash: str | None = None
+    start_time: datetime | None = None
+
+    @property
+    def instance_key(self) -> tuple[str, date | datetime]:
+        return self.uid_hash or self.event_id, self.start_time or self.start_date
 
 
 def get_trip_candidates(day: date) -> list[TripEvent]:
@@ -75,7 +81,7 @@ def get_trip_candidates(day: date) -> list[TripEvent]:
     calendar_ids = _parse_calendar_ids(os.environ.get("GOOGLE_CALENDAR_IDS"))
     service = _build_calendar_service()
 
-    seen_event_ids: set[str] = set()
+    seen_instances: set[tuple[str, date | datetime]] = set()
     events: list[TripEvent] = []
     accessible_calendars = 0
 
@@ -98,9 +104,9 @@ def get_trip_candidates(day: date) -> list[TripEvent]:
             event = _normalize_trip_candidate(item)
             if event is None:
                 continue
-            if event.event_id in seen_event_ids:
+            if event.instance_key in seen_instances:
                 continue
-            seen_event_ids.add(event.event_id)
+            seen_instances.add(event.instance_key)
             events.append(event)
 
     if accessible_calendars == 0:
@@ -115,6 +121,7 @@ def _normalize_trip_candidate(item: dict[str, Any]) -> TripEvent | None:
         return None
 
     start, end = item.get("start") or {}, item.get("end") or {}
+    start_time = None
     all_day = "date" in start
     try:
         if all_day:
@@ -138,6 +145,7 @@ def _normalize_trip_candidate(item: dict[str, Any]) -> TripEvent | None:
     except (TypeError, ValueError, OverflowError):
         return None
 
+    uid = str(item.get("iCalUID") or "").strip()
     return TripEvent(
         summary=str(item.get("summary") or "").strip(),
         location=str(item.get("location") or "").strip(),
@@ -145,6 +153,8 @@ def _normalize_trip_candidate(item: dict[str, Any]) -> TripEvent | None:
         end_date=end_date,
         event_id=event_id,
         all_day=all_day,
+        uid_hash="uid:" + hashlib.sha256(uid.encode()).hexdigest() if uid else None,
+        start_time=start_time,
     )
 
 
